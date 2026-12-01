@@ -19,22 +19,23 @@ public sealed partial class WorkflowTests
     };
 
     [Fact]
-    public void Release_Trigger_IsOnlyAClosedPullRequestIntoMain()
+    public void Release_Trigger_IsOnlyAPushToDevelopOrAClosedPullRequestIntoMain()
     {
         string yaml = Workflow("release.yml");
 
         Assert.Equal(
-            "on:\n  pull_request:\n    types:\n      - \"closed\"\n    branches:\n      - \"main\"\n",
+            "on:\n  push:\n    branches:\n      - \"develop\"\n    paths-ignore:\n      - \"backlog.md\"\n"
+            + "      - \"backlog/**\"\n  pull_request:\n    types:\n      - \"closed\"\n    branches:\n      - \"main\"\n",
             TopLevelBlock(yaml, "on:"));
         Assert.Single(TopLevelKey().Matches(yaml), match => match.Value == "on:");
-        Assert.DoesNotContain("\n  push:", yaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("There are no prereleases from develop", yaml, StringComparison.Ordinal);
         Assert.DoesNotContain("workflow_dispatch", yaml, StringComparison.Ordinal);
         Assert.DoesNotContain("pull_request_target", yaml, StringComparison.Ordinal);
         Assert.DoesNotContain("schedule", yaml, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Release_VersionJob_RunsOnlyForAMergedDevelopPullRequestFromThisRepositoryAndReadsTheTitleFromEnv()
+    public void Release_VersionJob_RunsOnlyForAPushOrAMergedDevelopPullRequestAndReadsTheTitleFromEnv()
     {
         string yaml = Workflow("release.yml");
         string version = JobBlock(yaml, "version");
@@ -42,9 +43,9 @@ public sealed partial class WorkflowTests
         string condition = Assert.Single(yaml.Split('\n'), line => line.TrimStart().StartsWith("if:", StringComparison.Ordinal));
         Assert.Contains("\n" + condition + "\n", version, StringComparison.Ordinal);
         Assert.Equal(
-            "    if: github.event.pull_request.merged == true "
+            "    if: github.event_name == 'push' || (github.event.pull_request.merged == true "
             + "&& github.event.pull_request.head.ref == 'develop' "
-            + "&& github.event.pull_request.head.repo.full_name == github.repository",
+            + "&& github.event.pull_request.head.repo.full_name == github.repository)",
             condition);
         Assert.Contains("\n    env:\n      PR_TITLE: ${{ github.event.pull_request.title }}\n", version, StringComparison.Ordinal);
         string step = Step(version, "Version");
@@ -56,14 +57,21 @@ public sealed partial class WorkflowTests
     }
 
     [Fact]
-    public void Release_Jobs_AreVersionThenTestThenRelease()
+    public void Release_Jobs_AreVersionTestReleaseAndTheTwoPrunes()
     {
         string yaml = Workflow("release.yml");
 
-        Assert.Equal(["version", "test", "release"], JobNames(yaml));
+        Assert.Equal(["version", "test", "release", "prune", "prune-packages"], JobNames(yaml));
         Assert.Equal([], NeededJobs(yaml, "version"));
         Assert.Equal(["version"], NeededJobs(yaml, "test"));
         Assert.Equal(["version", "test"], NeededJobs(yaml, "release"));
+        Assert.Equal(["version", "release"], NeededJobs(yaml, "prune"));
+        Assert.Equal(["version", "release"], NeededJobs(yaml, "prune-packages"));
+        // Only the version job has an if: (checked above too), so a failing test or release skips every later job.
+        Assert.All(
+            JobNames(yaml).Where(name => name != "version"),
+            name => Assert.DoesNotContain(
+                JobBlock(yaml, name).Split('\n'), line => line.TrimStart(' ', '-').StartsWith("if:", StringComparison.Ordinal)));
 
         string test = JobBlock(yaml, "test");
         Assert.Contains("\n        os: [macos-15, windows-latest]\n", test, StringComparison.Ordinal);
@@ -254,7 +262,7 @@ public sealed partial class WorkflowTests
     [Theory]
     [InlineData("ci.yml")]
     [InlineData("release.yml")]
-    public void Permissions_AreEmptyAtTheTopAndOnlyTheReleaseJobWrites(string file)
+    public void Permissions_AreEmptyAtTheTopAndOnlyTheReleaseAndPruneJobsWrite(string file)
     {
         string yaml = Workflow(file);
 
@@ -263,20 +271,24 @@ public sealed partial class WorkflowTests
         Assert.Equal(jobs.Length + 1, Regex.Matches(yaml, "permissions:").Count);
         foreach (string job in jobs)
         {
-            string[] expected = file == "release.yml" && job == "release"
-                ? ["contents: write", "packages: write", "id-token: write", "attestations: write"]
-                : ["contents: read"];
+            string[] expected = file == "ci.yml" ? ["contents: read"] : job switch
+            {
+                "release" => ["contents: write", "packages: write", "id-token: write", "attestations: write"],
+                "prune" => ["contents: write"],
+                "prune-packages" => ["contents: read", "packages: write"],
+                _ => ["contents: read"],
+            };
             Assert.Equal(expected, Grants(JobBlock(yaml, job)));
         }
 
         string[] writes = [.. yaml.Split('\n').Where(line => line.Contains("write", StringComparison.Ordinal)
             && !line.TrimStart().StartsWith('#'))];
-        Assert.Equal(file == "release.yml" ? 4 : 0, writes.Length);
+        Assert.Equal(file == "release.yml" ? 6 : 0, writes.Length);
     }
 
     [Theory]
     [InlineData("ci.yml", 3)]
-    [InlineData("release.yml", 6)]
+    [InlineData("release.yml", 8)]
     public void EveryAction_IsPinnedToTheSameCommitShaAsControlRoom(string file, int count)
     {
         string[] uses = [.. Workflow(file).Split('\n').Where(line => line.Contains("uses:", StringComparison.Ordinal))];
@@ -306,6 +318,81 @@ public sealed partial class WorkflowTests
         Assert.NotEmpty(runs);
         Assert.All(runs, run => Assert.DoesNotContain("${{", run, StringComparison.Ordinal));
         Assert.All(runs, run => Assert.DoesNotContain("github.event", run, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("prune", "Prune old prereleases")]
+    [InlineData("prune-packages", "Prune old prerelease packages")]
+    public void Release_PruneJobs_OnlyWarnCheckOutTheReleaseAndGiveTheTokenToTheirOneScript(string name, string prune)
+    {
+        string yaml = Workflow("release.yml");
+        string job = JobBlock(yaml, name);
+
+        Assert.Contains("\n    continue-on-error: true\n", job, StringComparison.Ordinal);
+        Assert.Equal(["Check out the release commit", prune], StepNames(job));
+        Assert.Equal(
+            "        uses: actions/checkout@" + Pins["actions/checkout"] + " # v4.4.0\n        with:\n"
+            + "          ref: ${{ needs.version.outputs.release_target }}\n          persist-credentials: false\n",
+            Step(job, "Check out the release commit"));
+        Assert.StartsWith(
+            "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |\n", Step(job, prune), StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(job, "GH_TOKEN"));
+        Assert.Single(Regex.Matches(job, "github\\.token"));
+    }
+
+    [Fact]
+    public void Release_Prunes_ListWithTheseExactCommands()
+    {
+        string yaml = Workflow("release.yml");
+
+        Assert.Contains(
+            "\n          gh release list --limit 1000 --json tagName,isPrerelease "
+            + "--jq '.[] | select(.isPrerelease) | .tagName' |\n",
+            Step(JobBlock(yaml, "prune"), "Prune old prereleases"),
+            StringComparison.Ordinal);
+        const string Versions = "\"/users/$GITHUB_REPOSITORY_OWNER/packages/nuget/RoomKit/versions";
+        AssertInOrder(Step(JobBlock(yaml, "prune-packages"), "Prune old prerelease packages"), [
+            "VERSIONS=\"$(gh api --paginate " + Versions + "\" --jq '.[] | [.id, .name] | @tsv')\"\n",
+            "gh api --method DELETE " + Versions + "/$id\" ",
+        ]);
+    }
+
+    /// <summary>The stable channel: both updaters skip a prerelease (the scripts are only read here).</summary>
+    [Fact]
+    public void Updaters_OnTheStableChannel_NeverTakeAPrerelease()
+    {
+        string sh = Script("updater.sh");
+        string latest = Between(sh, "\nlatest_tag() {\n", "\n}\n");
+        Assert.Contains("\"$RELEASES/latest\"", latest, StringComparison.Ordinal);
+        Assert.Contains(
+            "\nif [ \"$CHANNEL\" = develop ]; then\n    develop_tag\nelse\n    latest_tag\n    case $TAG in\n"
+            + "        *-*) finish current ;;\n    esac\nfi\n",
+            sh,
+            StringComparison.Ordinal);
+
+        string ps = Script("updater.ps1");
+        AssertInOrder(Between(ps, "\nfunction Get-LatestTag($Channel) {\n", "\n}\n"), [
+            "if ($tag.Contains('-')) {\n",
+            "if ($Channel -cne 'develop' -or ",
+            ") { continue }\n",
+            "} elseif ($release.prerelease) { continue }\n",
+            "$best = $tag",
+        ]);
+    }
+
+    private static string Script(string name)
+    {
+        return File.ReadAllText(Path.Combine(RepoCopy.RepoFolder(), "src", "RoomKit", "scripts", name))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static string Between(string text, string from, string to)
+    {
+        int start = text.IndexOf(from, StringComparison.Ordinal);
+        Assert.True(start >= 0, "missing " + from);
+        int end = text.IndexOf(to, start + from.Length, StringComparison.Ordinal);
+        Assert.True(end > start, "missing end of " + from);
+        return text[start..end];
     }
 
     [Fact]

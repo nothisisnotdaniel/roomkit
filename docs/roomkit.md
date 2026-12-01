@@ -234,9 +234,20 @@ RoomKit has its own SemVer version, independent of the apps that use it. It live
 is merged, the release workflow (`.github/workflows/release.yml`) runs the tests on macOS and Windows, packs
 `RoomKit.X.Y.Z.nupkg` with `dotnet pack src/RoomKit -c Release -p:Version=X.Y.Z`, writes `SHA256SUMS`, attests
 the package's build provenance, creates the GitHub release `vX.Y.Z` with the package and `SHA256SUMS`, and pushes
-the package to GitHub Packages. There are no `-develop` builds: a push to `develop` publishes nothing, and a
-title with `-develop` is refused. A SemVer prerelease title such as `release v1.3.0-rc.1` is a GitHub prerelease
-and is pushed to GitHub Packages like a release.
+the package to GitHub Packages. A title with `-develop` is refused. A SemVer prerelease title such as
+`release v1.3.0-rc.1` is a GitHub prerelease and is pushed to GitHub Packages like a release.
+
+Every push to `develop` that passes the same tests makes a prerelease `vX.Y.Z-develop.N` on the pushed commit: X.Y.Z
+is one patch above the highest release tag and N is the workflow's run number. A push that changes only `backlog.md`
+or files in `backlog/` makes none. A prerelease gets what a release gets: the package, `SHA256SUMS`, the attestation,
+a GitHub release (marked as a prerelease), and its package is also pushed to GitHub Packages. After a release
+`vX.Y.Z`, the workflow prunes every `-develop` prerelease at or below it: the GitHub prereleases with their tags, and
+the same package versions on GitHub Packages. Pruning the package versions needs the repository's Admin role on the
+package ("Manage Actions access"); without it the deletes only warn.
+
+A consumer gets a prerelease package only by naming its version (`X.Y.Z-develop.N`) or by allowing prereleases (a
+version range with a prerelease part, or `--prerelease`). A pin to one stops restoring once that version is pruned, so
+pin one only to try it out. The stable update channel ignores prereleases: a copy on it never updates to one.
 
 The package feed is GitHub Packages:
 
