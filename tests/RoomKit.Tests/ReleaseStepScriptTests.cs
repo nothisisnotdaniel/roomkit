@@ -39,7 +39,10 @@ public sealed class ReleaseStepScriptTests : IDisposable
             "case \"$1\" in\n"
             + "  rev-parse) printf '%s\\n' \"$FAKE_HEAD\" ;;\n"
             + "  merge-base) exit \"$FAKE_MERGE_BASE\" ;;\n"
-            + "  tag) printf 'v0.2.0\\nv0.3.0\\n' ;;\n"
+            + "  tag)\n"
+            + "    if [ \"$3\" = 'v*' ]; then printf '%s' \"$FAKE_TAGS\"; exit 0; fi\n"
+            + "    printf '%s' \"$FAKE_TAGS\" | grep -Fx -e \"$3\"\n"
+            + "    exit \"$FAKE_TAG_EXIT\" ;;\n"
             + "  *) exit 99 ;;\n"
             + "esac\n");
         Fake(
@@ -57,6 +60,8 @@ public sealed class ReleaseStepScriptTests : IDisposable
         environment["FAKE_DIR"] = folder;
         environment["FAKE_HEAD"] = Sha;
         environment["FAKE_MERGE_BASE"] = "0";
+        environment["FAKE_TAGS"] = "v0.2.0\nv0.3.0\n";
+        environment["FAKE_TAG_EXIT"] = "0";
         environment["FAKE_LIST"] = "";
         environment["FAKE_LIST_EXIT"] = "0";
         environment["FAKE_FAIL"] = "no such text";
@@ -161,6 +166,40 @@ public sealed class ReleaseStepScriptTests : IDisposable
     }
 
     [UnixFact]
+    public void Version_PushWhoseTagAlreadyExists_IsRefusedWithNoOutput()
+    {
+        Push();
+        environment["FAKE_TAGS"] += "v0.3.1-develop.7\n";
+
+        (int code, _, string error) = Run("version", "Version");
+
+        Assert.Equal((1, "The tag v0.3.1-develop.7 already exists\n"), (code, error));
+        Assert.Equal("", Output());
+    }
+
+    [UnixTheory]
+    [InlineData("v0.3.1-develop.70\n")]
+    [InlineData("v0.3.1-develop.6\n")]
+    public void Version_PushWithASimilarTag_IsAccepted(string tag)
+    {
+        Push();
+        environment["FAKE_TAGS"] += tag;
+
+        Assert.Equal(0, Run("version", "Version").Code);
+        Assert.Equal("RELEASE_VERSION=0.3.1-develop.7\nRELEASE_TARGET=" + Sha + "\n", Output());
+    }
+
+    [UnixFact]
+    public void Version_PushWhoseTagCheckFails_FailsWithNoOutput()
+    {
+        Push();
+        environment["FAKE_TAG_EXIT"] = "1";
+
+        Assert.Equal(1, Run("version", "Version").Code);
+        Assert.Equal("", Output());
+    }
+
+    [UnixFact]
     public void Version_PullRequest_IsTheTitleVersionAndTheMergeCommit()
     {
         PullRequest();
@@ -214,12 +253,23 @@ public sealed class ReleaseStepScriptTests : IDisposable
         Assert.Equal([ListTags, DeleteTag("v0.3.1-develop.7"), DeleteTag("v0.2.5-develop.1")], Calls());
     }
 
-    [UnixFact]
-    public void Prune_FailedListing_ExitsNonZeroAndDeletesNothing()
+    [UnixTheory]
+    [InlineData("")]
+    [InlineData("v0.3.1-develop.7\nv0.2.5-develop.1\n")]
+    public void Prune_FailedListing_ExitsNonZeroAndDeletesNothing(string printed)
     {
         environment["FAKE_LIST_EXIT"] = "1";
 
-        Assert.NotEqual(0, Prune("0.3.1", "").Code);
+        Assert.NotEqual(0, Prune("0.3.1", printed).Code);
+        Assert.Equal([ListTags], Calls());
+    }
+
+    [UnixTheory]
+    [InlineData("")]
+    [InlineData("v0.3.1-rc.1\nv0.3.2-develop.8\n")]
+    public void Prune_NothingOld_DeletesNothing(string tags)
+    {
+        Assert.Equal(0, Prune("0.3.1", tags).Code);
         Assert.Equal([ListTags], Calls());
     }
 

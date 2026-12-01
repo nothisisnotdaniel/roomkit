@@ -1,7 +1,7 @@
 # Releases RoomKit, in five jobs, on two events:
 # - A push to develop makes a prerelease vX.Y.(Z+1)-develop.<run number>, one patch above the highest release tag
 #   (.github/scripts/develop-version.sh), on the pushed commit. A push that changes only backlog.md or backlog/
-#   makes none (paths-ignore).
+#   makes none (paths-ignore). A push whose version's tag already exists is refused.
 # - A merged pull request from develop into main titled "release vX.Y.Z" makes a release: vX.Y.Z (and its tag) on
 #   the merge commit (.github/scripts/release-version.sh). Closed-unmerged PRs, PRs from other branches and fork
 #   PRs are skipped by the version job's if:, and its first step checks the same again.
@@ -135,6 +135,13 @@ jobs:
             # Push to develop: one patch above the highest release tag, as a prerelease.
             if ! RELEASE_VERSION="$(git tag --list 'v*' | sh .github/scripts/develop-version.sh "$GITHUB_RUN_NUMBER")"; then
               echo "The run number does not make a develop version" >&2
+              exit 1
+            fi
+            # gh release create ignores --target when the tag exists, so a tag made beforehand could point elsewhere.
+            # A failing git tag fails the step here (bash -e).
+            EXISTING="$(git tag --list "v$RELEASE_VERSION")"
+            if [ -n "$EXISTING" ]; then
+              echo "The tag v$RELEASE_VERSION already exists" >&2
               exit 1
             fi
             RELEASE_TARGET="$GITHUB_SHA"
@@ -305,16 +312,18 @@ jobs:
               exit 0
               ;;
           esac
-          # run: is bash -e without pipefail: a failed listing must fail the step (a warning).
-          set -o pipefail
+          # The whole list is read first: a listing that fails, even halfway, ends the step here with nothing deleted.
+          TAGS="$(gh release list --limit 1000 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')"
           # Tag names are external text: they reach the shell only as data, and only exact
           # v<X.Y.Z>-develop.<n> tags at or below the release come out of the filter.
-          gh release list --limit 1000 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName' |
-            sh .github/scripts/old-prereleases.sh "$RELEASE_VERSION" |
-            while IFS= read -r tag; do
-              echo "Deleting prerelease $tag"
-              gh release delete "$tag" --cleanup-tag --yes || echo "::warning::Could not delete prerelease $tag"
-            done
+          OLD="$(sh .github/scripts/old-prereleases.sh "$RELEASE_VERSION" <<< "$TAGS")"
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then
+              continue
+            fi
+            echo "Deleting prerelease $tag"
+            gh release delete "$tag" --cleanup-tag --yes < /dev/null || echo "::warning::Could not delete prerelease $tag"
+          done <<< "$OLD"
 
   prune-packages:
     needs: [version, release]

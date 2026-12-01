@@ -346,8 +346,8 @@ public sealed partial class WorkflowTests
         string yaml = Workflow("release.yml");
 
         Assert.Contains(
-            "\n          gh release list --limit 1000 --json tagName,isPrerelease "
-            + "--jq '.[] | select(.isPrerelease) | .tagName' |\n",
+            "\n          TAGS=\"$(gh release list --limit 1000 --json tagName,isPrerelease "
+            + "--jq '.[] | select(.isPrerelease) | .tagName')\"\n",
             Step(JobBlock(yaml, "prune"), "Prune old prereleases"),
             StringComparison.Ordinal);
         const string Versions = "\"/users/$GITHUB_REPOSITORY_OWNER/packages/nuget/RoomKit/versions";
