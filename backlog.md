@@ -24,3 +24,4 @@ Each story has one `Category: <name>` line after its story sentence, one of: fea
 - [ ] [#16](backlog/016-name-the-waiting-item-when-a.md) Name the waiting item when a drop is refused
 - [x] [#17](backlog/017-prereleases-on-every-develop-commit.md) Prereleases on every develop commit → 510-develop-prereleases.7aa87d4720e540008e3d211832990110
 - [ ] [#18](backlog/018-read-the-backlog-through-the-factory.md) Read the backlog through the factory's job.py (after: factory#115)
+- [ ] [#19](backlog/019-close-the-tag-window-before-gh.md) Close the tag window before gh release create
