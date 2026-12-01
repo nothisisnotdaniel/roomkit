@@ -25,10 +25,13 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `updater.sh`/`.ps1`, packed into the package).
   - `tests/RoomKit.Tests/`: the tests, the sample apps (`SampleRoom`, `CoreRoom`) and `Shared/` (fixtures:
     `TempFactoryRoot`, `TempTokenFolder`, `PushFakes`, `PushTestData`, `RepoCopy`, `WindowsReleaseFixture` and
-    its `.ps1`, the skip attributes `ShellScriptFact`/`PythonFact`). `WorkflowTests` reads the two workflows as
-    text, `ReleaseVersionScriptTests` runs the release script, `PushLoginCheckScriptTests` runs the release job's
-    GitHub Packages login check (with a fake `dotnet` and `jq`), `RepoDocsTests` checks this file and `docs/roomkit.md`, `SourceScanTests` scans
-    `AccessToken.cs` and `ProjectGit.cs` as text (fixed-time compare, fixed read-only git calls, no network).
+    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`).
+    `WorkflowTests` reads the two workflows as text, `ReleaseVersionScriptTests`, `DevelopVersionScriptTests` and
+    `OldPrereleasesScriptTests` run the release scripts, `ReleaseStepScriptTests` runs `release.yml`'s own `run:`
+    blocks (event check, version, release, both prunes) with a fake `git` and `gh`, `PushLoginCheckScriptTests` runs
+    the release job's GitHub Packages login check (with a fake `dotnet` and `jq`), `RepoDocsTests` checks this file
+    and `docs/roomkit.md`, `SourceScanTests` scans `AccessToken.cs` and `ProjectGit.cs` as text (fixed-time compare,
+    fixed read-only git calls, no network).
     `HostHooksScriptTests` runs `Shared/HostHooksHarness.js` with `node` (needs `node` on PATH): it loads the real
     `counts.js` and `live.js` into a `node:vm` context with stub globals to check the host hook registry.
     `BadgeScriptTests` runs `Shared/BadgeHarness.js` the same way: it loads the real `sw.js` and `push.js` with a
@@ -42,16 +45,22 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `backlog.md`, `backlog/` or a `CLAUDE.md`'s `## Lessons` section changed, or on any doubt; a skipped run is
     still green). `ci_changes.py` is a copy of the factory's `factory/tools/ci_changes.py` with root-level
     backlog paths; `test_ci_changes.py` and `git_identity.py` are its tests (standard library only).
-    `.github/workflows/release.yml` and `.github/scripts/release-version.sh` (the release, see Git).
+    `.github/workflows/release.yml` and `.github/scripts/release-version.sh`, `develop-version.sh` and
+    `old-prereleases.sh` (releases and prereleases, see Git; the last two are ControlRoom's copies).
 - **Style:** C# with file-scoped namespaces (`RoomKit`, tests `RoomKit.Tests`), `sealed` classes, explicit types
   where the repo uses them, `StringComparison.Ordinal` for every string compare, XML doc summaries on public types.
   Every public type is named in `docs/roomkit.md`. Workflows: `permissions: {}` at the top, the least per job,
   every action pinned to a full commit SHA with its tag in a comment, `persist-credentials: false` on every
   checkout, and PR fields, outputs and tokens reach a `run:` script only through `env:`.
-- **Git:** `develop` is the working branch: factory work branches off it as `factory/<job-id>` and is merged back with `--no-ff`. `main` holds releases only and is pushed to only for a new release.
-  A release is a pull request from `develop` into `main` titled `release vX.Y.Z` (SemVer, no `-develop`). When it
-  is merged, `release.yml` tests, packs `RoomKit.X.Y.Z.nupkg`, attests it, checks the GitHub Packages login (an authenticated `dotnet package search`), creates the GitHub release `vX.Y.Z` on
-  the merge commit and pushes the package to GitHub Packages (`https://nuget.pkg.github.com/nothisisnotdaniel/index.json`).
+- **Git:** `develop` is the working branch: factory work branches off it as `factory/<job-id>` and is merged back with
+  `--no-ff`. `main` holds releases only and is pushed to only for a new release. A release is a pull request from
+  `develop` into `main` titled `release vX.Y.Z` (SemVer, no `-develop`). When it is merged, `release.yml` tests, packs
+  `RoomKit.X.Y.Z.nupkg`, attests it, checks the GitHub Packages login (an authenticated `dotnet package search`),
+  creates the GitHub release `vX.Y.Z` on the merge commit and pushes the package to GitHub Packages
+  (`https://nuget.pkg.github.com/nothisisnotdaniel/index.json`). Every push to `develop` whose tests pass makes a
+  prerelease `vX.Y.Z-develop.N` the same way, also pushed to GitHub Packages, except a push that changes only
+  `backlog.md` or `backlog/`. After a release `vX.Y.Z`, two jobs prune the `-develop` GitHub prereleases and the
+  package versions at or below it. The stable channel ignores prereleases.
 
 ## Lessons
 - Spec and build: before naming or relying on a file, doc section or symbol, confirm it exists on develop. In a spec, say "add" when it doesn't; in a build, create it or note the gap in build.md.

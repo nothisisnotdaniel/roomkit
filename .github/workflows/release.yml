@@ -1,24 +1,41 @@
-# Releases RoomKit from a merged pull request from develop into main titled "release vX.Y.Z", in three jobs:
-# - version checks the event and works out the release version (.github/scripts/release-version.sh) and the
-#   merge commit. Closed-unmerged PRs, PRs from other branches and fork PRs are skipped by its if:, and its first
-#   step checks the same again. There are no prereleases from develop.
-# - test needs version: the tests run on macOS (Apple silicon) and Windows on the merge commit.
-# - release needs version and test. It packs RoomKit.<version>.nupkg on the merge commit, writes SHA256SUMS,
+# Releases RoomKit, in five jobs, on two events:
+# - A push to develop makes a prerelease vX.Y.(Z+1)-develop.<run number>, one patch above the highest release tag
+#   (.github/scripts/develop-version.sh), on the pushed commit. A push that changes only backlog.md or backlog/
+#   makes none (paths-ignore). A push whose version's tag already exists is refused.
+# - A merged pull request from develop into main titled "release vX.Y.Z" makes a release: vX.Y.Z (and its tag) on
+#   the merge commit (.github/scripts/release-version.sh). Closed-unmerged PRs, PRs from other branches and fork
+#   PRs are skipped by the version job's if:, and its first step checks the same again.
+# The jobs:
+# - version checks the event and works out the version and the commit.
+# - test needs version: the tests run on macOS (Apple silicon) and Windows on that commit. A failing test publishes
+#   nothing.
+# - release needs version and test. It packs RoomKit.<version>.nupkg on that commit, writes SHA256SUMS,
 #   attests the package's build provenance, checks the GitHub Packages login with an authenticated search of
 #   the feed (a dry run of the push login, so a refused login stops the job before anything is published),
-#   creates the GitHub release v<version> (and its tag) on the merge commit with the package and SHA256SUMS,
+#   creates the GitHub release v<version> (and its tag) on that commit with the package and SHA256SUMS,
 #   then pushes the package to GitHub Packages (https://nuget.pkg.github.com/nothisisnotdaniel/index.json).
-#   Only this job may write, with contents (the release), packages (the push), id-token and attestations (the
-#   attestation). The check and the push use the run's GITHUB_TOKEN, handed to NuGet only through the step's
-#   environment and a job-local nuget.config under RUNNER_TEMP (never as a command-line argument); no other
-#   secret is needed.
-# Refs, PR fields, job outputs and tokens reach the shell only through environment variables (the env: blocks),
-# never through ${{ }} inside a run: script.
+#   A prerelease gets exactly the same steps, with --prerelease. Only this job has id-token and attestations (the
+#   attestation); it may also write contents (the release) and packages (the push). The check and the push use the
+#   run's GITHUB_TOKEN, handed to NuGet only through the step's environment and a job-local nuget.config under
+#   RUNNER_TEMP (never as a command-line argument); no other secret is needed.
+# - prune and prune-packages need version and release. After a proper release vX.Y.Z they delete every
+#   X.Y.Z-develop.<n> at or below it (.github/scripts/old-prereleases.sh): prune the GitHub prereleases with their
+#   tags (contents: write), prune-packages the package versions (packages: write, plus the Admin role of this
+#   repository on the package, "Manage Actions access"). They are two jobs so that neither token may write both.
+#   A failed prune only warns (continue-on-error); the release counts. The next release tries again.
+# Refs, PR fields, the run number, job outputs and tokens reach the shell only through environment variables
+# (GITHUB_REF, GITHUB_SHA, GITHUB_RUN_NUMBER and the env: blocks), never through ${{ }} inside a run: script.
 # Actions are pinned to full commit SHAs (the tag each one had is in the trailing comment), the same as ControlRoom's,
 # so a moved tag cannot run new code with the write token.
 name: Release
 
 on:
+  push:
+    branches:
+      - "develop"
+    paths-ignore:
+      - "backlog.md"
+      - "backlog/**"
   pull_request:
     types:
       - "closed"
@@ -29,8 +46,8 @@ permissions: {}
 
 jobs:
   version:
-    # Runs only for a merged PR from develop in this repository.
-    if: github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository
+    # Runs for a push to develop; a pull_request event runs only for a merged PR from develop in this repository.
+    if: github.event_name == 'push' || (github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,57 +65,95 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # All history and tags: the tags are read by release-version.sh, and the merge commit is checked
-          # against origin/main.
+          # All history and tags: the tags are read by develop-version.sh and release-version.sh, and the
+          # merge commit is checked against origin/main.
           fetch-depth: 0
+          # A release PR builds its merge commit; empty for a push, which keeps the pushed commit.
           ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Check the event
         run: |
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            echo "Only a merged release pull request makes a release" >&2
-            exit 1
-          fi
-          if [ "$PR_MERGED" != "true" ]; then
-            echo "Pull request is not merged; nothing to release" >&2
-            exit 1
-          fi
-          if [ "$PR_HEAD_REF" != "develop" ]; then
-            echo "Release pull requests must come from develop" >&2
-            exit 1
-          fi
-          if [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
-            echo "Release pull requests must come from this repository" >&2
-            exit 1
-          fi
-          case "$MERGE_SHA" in
-            '' | *[!0-9a-f]*)
-              echo "The merge commit is not a lowercase hex commit id" >&2
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+              echo "Prereleases are made only for pushes to develop" >&2
               exit 1
-              ;;
-          esac
-          if [ "${#MERGE_SHA}" -ne 40 ]; then
-            echo "The merge commit is not 40 characters long" >&2
-            exit 1
-          fi
-          if [ "$(git rev-parse HEAD)" != "$MERGE_SHA" ]; then
-            echo "The checked-out commit is not the merge commit" >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$MERGE_SHA" origin/main; then
-            echo "The merge commit is not on main" >&2
+            fi
+            case "$GITHUB_SHA" in
+              '' | *[!0-9a-f]*)
+                echo "The pushed commit is not a lowercase hex commit id" >&2
+                exit 1
+                ;;
+            esac
+            if [ "${#GITHUB_SHA}" -ne 40 ]; then
+              echo "The pushed commit is not 40 characters long" >&2
+              exit 1
+            fi
+            if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+              echo "The checked-out commit is not the pushed commit" >&2
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$PR_MERGED" != "true" ]; then
+              echo "Pull request is not merged; nothing to release" >&2
+              exit 1
+            fi
+            if [ "$PR_HEAD_REF" != "develop" ]; then
+              echo "Release pull requests must come from develop" >&2
+              exit 1
+            fi
+            if [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "Release pull requests must come from this repository" >&2
+              exit 1
+            fi
+            case "$MERGE_SHA" in
+              '' | *[!0-9a-f]*)
+                echo "The merge commit is not a lowercase hex commit id" >&2
+                exit 1
+                ;;
+            esac
+            if [ "${#MERGE_SHA}" -ne 40 ]; then
+              echo "The merge commit is not 40 characters long" >&2
+              exit 1
+            fi
+            if [ "$(git rev-parse HEAD)" != "$MERGE_SHA" ]; then
+              echo "The checked-out commit is not the merge commit" >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$MERGE_SHA" origin/main; then
+              echo "The merge commit is not on main" >&2
+              exit 1
+            fi
+          else
+            echo "Only a push to develop or a merged release pull request makes a release" >&2
             exit 1
           fi
 
       - name: Version
         id: version
         run: |
-          if ! RELEASE_VERSION="$(git tag --list 'v*' | sh .github/scripts/release-version.sh "$PR_TITLE")"; then
-            echo "The release pull request title must be exactly 'release vX.Y.Z' for a new version" >&2
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            # Push to develop: one patch above the highest release tag, as a prerelease.
+            if ! RELEASE_VERSION="$(git tag --list 'v*' | sh .github/scripts/develop-version.sh "$GITHUB_RUN_NUMBER")"; then
+              echo "The run number does not make a develop version" >&2
+              exit 1
+            fi
+            # gh release create ignores --target when the tag exists, so a tag made beforehand could point elsewhere.
+            # A failing git tag fails the step here (bash -e).
+            EXISTING="$(git tag --list "v$RELEASE_VERSION")"
+            if [ -n "$EXISTING" ]; then
+              echo "The tag v$RELEASE_VERSION already exists" >&2
+              exit 1
+            fi
+            RELEASE_TARGET="$GITHUB_SHA"
+          else
+            if ! RELEASE_VERSION="$(git tag --list 'v*' | sh .github/scripts/release-version.sh "$PR_TITLE")"; then
+              echo "The release pull request title must be exactly 'release vX.Y.Z' for a new version" >&2
+              exit 1
+            fi
+            RELEASE_TARGET="$MERGE_SHA"
           fi
           echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "RELEASE_TARGET=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TARGET=$RELEASE_TARGET" >> "$GITHUB_OUTPUT"
 
   test:
     needs: version
@@ -231,3 +286,94 @@ jobs:
           </configuration>
           EOF
           dotnet nuget push "dist/RoomKit.$RELEASE_VERSION.nupkg" --source github --configfile "$CONFIG_DIR/nuget.config"
+
+  prune:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.release_version }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.version.outputs.release_target }}
+          persist-credentials: false
+
+      - name: Prune old prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$RELEASE_VERSION" in
+            *-*)
+              echo "Version $RELEASE_VERSION is a prerelease; nothing to prune"
+              exit 0
+              ;;
+          esac
+          # The whole list is read first: a listing that fails, even halfway, ends the step here with nothing deleted.
+          TAGS="$(gh release list --limit 1000 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')"
+          # Tag names are external text: they reach the shell only as data, and only exact
+          # v<X.Y.Z>-develop.<n> tags at or below the release come out of the filter.
+          OLD="$(sh .github/scripts/old-prereleases.sh "$RELEASE_VERSION" <<< "$TAGS")"
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then
+              continue
+            fi
+            echo "Deleting prerelease $tag"
+            gh release delete "$tag" --cleanup-tag --yes < /dev/null || echo "::warning::Could not delete prerelease $tag"
+          done <<< "$OLD"
+
+  prune-packages:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.release_version }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.version.outputs.release_target }}
+          persist-credentials: false
+
+      - name: Prune old prerelease packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$RELEASE_VERSION" in
+            *-*)
+              echo "Version $RELEASE_VERSION is a prerelease; nothing to prune"
+              exit 0
+              ;;
+          esac
+          # run: is bash -e without pipefail: a failed filter must fail the step (a warning).
+          set -o pipefail
+          # Plain ASCII digits in the id check, whatever the runner locale.
+          export LC_ALL=C
+          # The whole list is read first: a listing that fails, even halfway, ends the step here with nothing deleted.
+          # @tsv gives one line per version, also for a name with a line break.
+          VERSIONS="$(gh api --paginate "/users/$GITHUB_REPOSITORY_OWNER/packages/nuget/RoomKit/versions" --jq '.[] | [.id, .name] | @tsv')"
+          # Version names are external text: they reach the shell only as data, and only exact <X.Y.Z>-develop.<n>
+          # versions at or below the release come out of the filter (with a v in front).
+          OLD="$(while read -r id name; do printf 'v%s\n' "$name"; done <<< "$VERSIONS" |
+            sh .github/scripts/old-prereleases.sh "$RELEASE_VERSION")"
+          NL=$'\n'
+          while read -r id name; do
+            case "$NL$OLD$NL" in
+              *"${NL}v$name$NL"*) ;;
+              *) continue ;;
+            esac
+            case "$id" in
+              '' | *[!0-9]*)
+                echo "::warning::Package version $name has no numeric id; not deleted"
+                continue
+                ;;
+            esac
+            echo "Deleting package version $name"
+            gh api --method DELETE "/users/$GITHUB_REPOSITORY_OWNER/packages/nuget/RoomKit/versions/$id" < /dev/null || echo "::warning::Could not delete package version $name"
+          done <<< "$VERSIONS"
