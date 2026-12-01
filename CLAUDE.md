@@ -52,14 +52,15 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
   Every public type is named in `docs/roomkit.md`. Workflows: `permissions: {}` at the top, the least per job,
   every action pinned to a full commit SHA with its tag in a comment, `persist-credentials: false` on every
   checkout, and PR fields, outputs and tokens reach a `run:` script only through `env:`.
-- **Git:** `develop` is the working branch: factory work branches off it as `factory/<job-id>` and is merged back with `--no-ff`. `main` holds releases only and is pushed to only for a new release.
-  A release is a pull request from `develop` into `main` titled `release vX.Y.Z` (SemVer, no `-develop`). When it is
-  merged, `release.yml` tests, packs `RoomKit.X.Y.Z.nupkg`, attests it, checks the GitHub Packages login (an
-  authenticated `dotnet package search`), creates the GitHub release `vX.Y.Z` on the merge commit and pushes the
-  package to GitHub Packages (`https://nuget.pkg.github.com/nothisisnotdaniel/index.json`). Every push to `develop`
-  whose tests pass makes a prerelease `vX.Y.Z-develop.N` the same way, also pushed to GitHub Packages, except a push
-  that changes only `backlog.md` or `backlog/`. After a release `vX.Y.Z`, two jobs prune the `-develop` GitHub
-  prereleases and the package versions at or below it. The stable channel ignores prereleases.
+- **Git:** `develop` is the working branch: factory work branches off it as `factory/<job-id>` and is merged back with
+  `--no-ff`. `main` holds releases only and is pushed to only for a new release. A release is a pull request from
+  `develop` into `main` titled `release vX.Y.Z` (SemVer, no `-develop`). When it is merged, `release.yml` tests, packs
+  `RoomKit.X.Y.Z.nupkg`, attests it, checks the GitHub Packages login (an authenticated `dotnet package search`),
+  creates the GitHub release `vX.Y.Z` on the merge commit and pushes the package to GitHub Packages
+  (`https://nuget.pkg.github.com/nothisisnotdaniel/index.json`). Every push to `develop` whose tests pass makes a
+  prerelease `vX.Y.Z-develop.N` the same way, also pushed to GitHub Packages, except a push that changes only
+  `backlog.md` or `backlog/`. After a release `vX.Y.Z`, two jobs prune the `-develop` GitHub prereleases and the
+  package versions at or below it. The stable channel ignores prereleases.
 
 ## Lessons
 - Spec and build: before naming or relying on a file, doc section or symbol, confirm it exists on develop. In a spec, say "add" when it doesn't; in a build, create it or note the gap in build.md.
