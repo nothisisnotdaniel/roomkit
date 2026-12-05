@@ -409,6 +409,102 @@ public static class WeekPlanReaderTests
             Assert.Equal(200, answer.StatusCode);
             Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
         }
+
+        private const string KessaBacklog = "# Backlog\n- [ ] [#1](backlog/001-secret.md) Secret outside item\n";
+
+        /// <summary>A real project folder <c>outside/Kessa</c> under the root (with <c>CLAUDE.md</c>, the Kessa
+        /// backlog and a git repo tagged <c>v1.2.3</c> on <c>develop</c>); <c>outside</c> itself is no project.
+        /// </summary>
+        private static string AddOutsideKessa(TempFactoryRoot root)
+        {
+            string folder = Path.Combine(root.Path, "outside", "Kessa");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "CLAUDE.md"), "# Kessa\n");
+            File.WriteAllText(Path.Combine(folder, "backlog.md"), KessaBacklog);
+            TempFactoryRoot.InitGit(folder, "develop");
+            TempFactoryRoot.Git(folder, "tag", "v1.2.3");
+            return folder;
+        }
+
+        private static async Task AssertKessaIsNoProject(TempFactoryRoot root)
+        {
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            WeekPlan plan = answer.Response!.Plan!;
+            Assert.Equal("Kessa#1", plan.Tasks[2].Ref);
+            Assert.Equal("missing", plan.Tasks[2].Status);
+            Assert.Null(plan.Tasks[2].Item);
+            Assert.Equal("Kessa", plan.Releases[1].Project);
+            Assert.Equal("missing", plan.Releases[1].Status);
+            Assert.Null(plan.Releases[1].LastTag);
+            Assert.Null(plan.Releases[1].MergesSince);
+            Assert.Equal("open", plan.Tasks[0].Status);
+            string json = (await Reader(root).ResolveJson("202649"))!.ToJsonString();
+            Assert.DoesNotContain("Secret outside item", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("v1.2.3", json, StringComparison.Ordinal);
+        }
+
+        /// <summary>AC-1: a root folder that is a link to a real project outside the root is no project.</summary>
+        [Fact]
+        public async Task LinkedProjectFolder_IsNoProject()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            string target = AddOutsideKessa(root);
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "Kessa"), target);
+
+            await AssertKessaIsNoProject(root);
+        }
+
+        /// <summary>AC-2: a real folder whose <c>CLAUDE.md</c> is a link to a file is no project.</summary>
+        [Fact]
+        public async Task LinkedClaudeMd_IsNoProject()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            string target = Path.Combine(root.Path, "outside", "CLAUDE.md");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "# Kessa\n");
+            string folder = Path.Combine(root.Path, "Kessa");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "backlog.md"), KessaBacklog);
+            File.CreateSymbolicLink(Path.Combine(folder, "CLAUDE.md"), target);
+            TempFactoryRoot.InitGit(folder, "develop");
+            TempFactoryRoot.Git(folder, "tag", "v1.2.3");
+
+            await AssertKessaIsNoProject(root);
+        }
+
+        /// <summary>AC-3: the control: a real <c>Kessa</c> folder with a real <c>CLAUDE.md</c> is a project.</summary>
+        [Fact]
+        public async Task RealKessaFolder_IsAProject()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            string folder = root.AddProject("Kessa", KessaBacklog);
+            TempFactoryRoot.InitGit(folder, "develop");
+            TempFactoryRoot.Git(folder, "tag", "v1.2.3");
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            WeekPlan plan = answer.Response!.Plan!;
+            Assert.Equal("open", plan.Tasks[2].Status);
+            Assert.Equal("Secret outside item", plan.Tasks[2].Item!.Title);
+            Assert.Equal("v1.2.3", plan.Releases[1].LastTag);
+            Assert.Equal("open", plan.Tasks[0].Status);
+            Assert.Equal("Open item", plan.Tasks[0].Item!.Title);
+        }
+
+        /// <summary>AC-4: a linked folder matched case-insensitively (<c>kessa</c> for <c>Kessa#1</c>) is skipped too.
+        /// The root holds no other <c>Kessa</c> entry, so the name collides on no file system.</summary>
+        [Fact]
+        public async Task LinkedProjectFolder_IsSkippedCaseInsensitively()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            string target = AddOutsideKessa(root);
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "kessa"), target);
+
+            await AssertKessaIsNoProject(root);
+        }
     }
 
     /// <summary>AC-5: the JSON text of a response with <see cref="JsonSerializerDefaults.Web"/>.</summary>

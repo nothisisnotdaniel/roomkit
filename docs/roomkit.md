@@ -188,7 +188,9 @@ release line git runs, with fixed arguments and no shell, `tag --list v* --sort=
 `rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without a
 tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice, unlike
 job.py: a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a records clone are not
-read, refs and prerequisites take ASCII digits only, and a linked, non-regular or over-cap file is never followed.
+read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is never followed, and a
+project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its plan refs and release
+lines are `missing`.
 
 ## Web assets and tabs
 
