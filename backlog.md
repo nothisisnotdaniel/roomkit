@@ -26,3 +26,4 @@ Each story has one `Category: <name>` line after its story sentence, one of: fea
 - [ ] [#18](backlog/018-read-the-backlog-through-the-factory.md) Read the backlog through the factory's job.py (after: factory#115)
 - [ ] [#19](backlog/019-close-the-tag-window-before-gh.md) Close the tag window before gh release create
 - [ ] [#20](backlog/020-hook-that-tells-a-page-the.md) Hook that tells a page the backlog or weekly plan changed
+- [ ] [#21](backlog/021-weekly-plan-resolver-in-roomkit.md) Weekly plan resolver in RoomKit
