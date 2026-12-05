@@ -20,3 +20,11 @@ Each story has one `Category: <name>` line after its story sentence, one of: fea
 - [x] [#12](backlog/012-let-a-host-set-the-app.md) Let a host set the app badge on the pushes the server sends → 479-push-badge-api.5bba845adb75430bb6b00dceb3c75d05
 - [x] [#13](backlog/013-report-the-updater-last-check-as.md) Report the updater last check as lastCheck in GET /api/update → 480-updater-last-check.56efae52ec1749feb4865da7a81a5b84
 - [x] [#14](backlog/014-bound-the-wait-on-a-host.md) Bound the wait on a host badge source before each push → 482-badge-source-timeout.9ae7d5f75430480bad6acb57678e4b4e
+- [x] [#15](backlog/015-let-drop-remove-approved-backlog-items.md) Let Drop remove approved backlog items too → 493-drop-approved-items.833a847fb22a42529e098f713377cb6f
+- [ ] [#16](backlog/016-name-the-waiting-item-when-a.md) Name the waiting item when a drop is refused
+- [x] [#17](backlog/017-prereleases-on-every-develop-commit.md) Prereleases on every develop commit → 510-develop-prereleases.7aa87d4720e540008e3d211832990110
+- [ ] [#18](backlog/018-read-the-backlog-through-the-factory.md) Read the backlog through the factory's job.py (after: factory#115)
+- [ ] [#19](backlog/019-close-the-tag-window-before-gh.md) Close the tag window before gh release create
+- [ ] [#20](backlog/020-hook-that-tells-a-page-the.md) Hook that tells a page the backlog or weekly plan changed
+- [x] [#21](backlog/021-weekly-plan-resolver-in-roomkit.md) Weekly plan resolver in RoomKit → 554-weekly-plan-resolver.410d47113706488c9dd87adcea36b668
+- [ ] [#22](backlog/022-skip-linked-project-folders-in-the.md) Skip linked project folders in the week resolver

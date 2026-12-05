@@ -1,0 +1,56 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [
+  {
+   "text": "Item 1",
+   "owner": "you",
+   "ref": "Times#1"
+  },
+  {
+   "text": "Item 2",
+   "owner": "you",
+   "ref": "Times#2"
+  },
+  {
+   "text": "Item 3",
+   "owner": "you",
+   "ref": "Times#3"
+  },
+  {
+   "text": "Item 4",
+   "owner": "you",
+   "ref": "Times#4"
+  },
+  {
+   "text": "Item 5",
+   "owner": "you",
+   "ref": "Times#5"
+  },
+  {
+   "text": "Item 6",
+   "owner": "you",
+   "ref": "Times#6"
+  },
+  {
+   "text": "Item 7",
+   "owner": "you",
+   "ref": "Times#7"
+  },
+  {
+   "text": "Item 8",
+   "owner": "you",
+   "ref": "Times#8"
+  },
+  {
+   "text": "Item 9",
+   "owner": "you",
+   "ref": "Times#9"
+  }
+ ],
+ "releases": []
+}

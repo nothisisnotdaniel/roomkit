@@ -1,0 +1,111 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [
+  {
+   "title": "Ship the week page",
+   "status": "open",
+   "note": "dropped later",
+   "note": "first"
+  },
+  {
+   "title": "Café ☕",
+   "status": "reached",
+   "note": ""
+  },
+  {
+   "title": "Dropped",
+   "status": "dropped",
+   "note": "too big"
+  }
+ ],
+ "tasks": [
+  {
+   "text": "Done item",
+   "owner": "you",
+   "ref": "Times#1"
+  },
+  {
+   "text": "Open item",
+   "owner": "you",
+   "ref": "Times#2"
+  },
+  {
+   "text": "Blocked",
+   "owner": "you",
+   "ref": "Times#3"
+  },
+  {
+   "text": "Human",
+   "owner": "you",
+   "ref": "Times#4"
+  },
+  {
+   "text": "Approve",
+   "owner": "collaborator",
+   "ref": "Times#5"
+  },
+  {
+   "text": "After done",
+   "owner": "you",
+   "ref": "Times#6"
+  },
+  {
+   "text": "After factory",
+   "owner": "factory",
+   "ref": "Times#7"
+  },
+  {
+   "text": "Colon",
+   "owner": "you",
+   "ref": "Times#8"
+  },
+  {
+   "text": "Lower case project",
+   "owner": "you",
+   "ref": "times#2",
+   "after": "Times#1"
+  },
+  {
+   "text": "Factory item",
+   "owner": "factory",
+   "ref": "Factory#1"
+  },
+  {
+   "text": "Open after open",
+   "owner": "you",
+   "ref": "Times#2",
+   "after": "Times#3"
+  },
+  {
+   "text": "Done by hand",
+   "owner": "you",
+   "done": true
+  },
+  {
+   "text": "Done by hand after open",
+   "owner": "you",
+   "done": true,
+   "after": "Times#2"
+  },
+  {
+   "text": "Not done",
+   "owner": "you",
+   "done": false,
+   "after": "Times#2"
+  },
+  {
+   "text": "Plain",
+   "owner": "collaborator"
+  },
+  {
+   "text": "Plain after done",
+   "owner": "you",
+   "after": "Times#1"
+  }
+ ],
+ "releases": []
+}

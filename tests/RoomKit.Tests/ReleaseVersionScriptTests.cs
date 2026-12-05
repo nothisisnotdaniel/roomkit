@@ -101,7 +101,8 @@ public sealed class ReleaseVersionScriptTests : IDisposable
         string script = File.ReadAllText(ScriptPath());
 
         Assert.Contains("RoomKit release PR", script, StringComparison.Ordinal);
-        Assert.Contains("RoomKit makes no develop releases", script, StringComparison.Ordinal);
+        Assert.Contains("PR title names a -develop version; a push to develop makes those", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("makes no develop releases", script, StringComparison.Ordinal);
         Assert.DoesNotContain("ControlRoom", script, StringComparison.Ordinal);
     }
 

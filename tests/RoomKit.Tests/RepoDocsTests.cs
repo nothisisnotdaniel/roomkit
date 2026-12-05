@@ -50,6 +50,39 @@ public sealed class RepoDocsTests
     }
 
     [Fact]
+    public void Docs_FeedSection_NamesThePrereleasesTheirPruningAndTheConsumerRules()
+    {
+        string section = Flat(Section(Read(Path.Combine("docs", "roomkit.md")), "Feed and versioning"));
+
+        Assert.Contains("`vX.Y.Z-develop.N`", section, StringComparison.Ordinal);
+        Assert.Contains("A push that changes only `backlog.md` or files in `backlog/` makes none.", section, StringComparison.Ordinal);
+        Assert.Contains("its package is also pushed to GitHub Packages", section, StringComparison.Ordinal);
+        Assert.Contains(
+            "prunes every `-develop` prerelease at or below it: the GitHub prereleases with their tags, and the same "
+            + "package versions on GitHub Packages",
+            section,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "only by naming its version (`X.Y.Z-develop.N`) or by allowing prereleases", section, StringComparison.Ordinal);
+        Assert.Contains("A pin to one stops restoring once that version is pruned", section, StringComparison.Ordinal);
+        Assert.Contains("The stable update channel ignores prereleases", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("There are no `-develop` builds", section, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClaudeMd_NamesThePrereleasesAndTheirPruning()
+    {
+        string text = Flat(Read("CLAUDE.md"));
+
+        Assert.Contains("`vX.Y.Z-develop.N`", text, StringComparison.Ordinal);
+        Assert.Contains("also pushed to GitHub Packages", text, StringComparison.Ordinal);
+        Assert.Contains("except a push that changes only `backlog.md` or `backlog/`", text, StringComparison.Ordinal);
+        Assert.Contains(
+            "prune the `-develop` GitHub prereleases and the package versions at or below it", text, StringComparison.Ordinal);
+        Assert.Contains("The stable channel ignores prereleases.", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Docs_AppBadgeSection_NamesTheBadgeSourceAndItsSetter()
     {
         string docs = Read(Path.Combine("docs", "roomkit.md"));
@@ -89,6 +122,12 @@ public sealed class RepoDocsTests
     private static string Read(string relative)
     {
         return File.ReadAllText(Path.Combine(RepoCopy.RepoFolder(), relative)).Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>The text with every run of white space (a wrapped line too) as one space.</summary>
+    private static string Flat(string text)
+    {
+        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     /// <summary>The text after <c>## <paramref name="name"/></c> up to the next <c>## </c> heading.</summary>

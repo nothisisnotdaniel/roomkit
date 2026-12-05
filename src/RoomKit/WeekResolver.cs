@@ -1,0 +1,699 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace RoomKit;
+
+/// <summary>A plan's live state (#21), worked out the way the factory's <c>job.py week</c> does it (factory #102,
+/// #129): each task's status from the backlogs and the root's job states (the files <see cref="WeekJobFiles"/>
+/// names), each release's tag state from two read-only git calls. Each member copies the job.py function or constant
+/// named in its <c>job.py:</c> comment; keep them in step (the <c>WeekCases</c> test data shows a difference). One
+/// instance serves one request: it caches the backlogs and reads the job states once. By choice, unlike job.py: a
+/// project whose <c>factory/projects.json</c> row says <c>"backlog": "github"</c> has no backlog here, jobs only in
+/// the records clone are not read, refs and prerequisites take ASCII digits only, and a last tag outside
+/// <see cref="IsSafeTag"/> gives <c>missing</c>. A backlog that can't be read throws, as job.py fails.</summary>
+internal sealed partial class WeekResolver
+{
+    /// job.py: ACTIVE
+    public static readonly IReadOnlySet<string> Active = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "spike", "spec", "build", "review", "approve",
+    };
+
+    /// job.py: state.WAIT
+    public const string Wait = "needs-human";
+
+    /// job.py: STATE_FILE_MAX
+    public const int StateFileMax = 1024 * 1024;
+
+    /// <summary>The largest <c>factory/projects.json</c> read (job.py: STORY_CAP is larger; a real one is tiny).
+    /// </summary>
+    public const int ProjectsFileMax = 64 * 1024;
+
+    /// <summary>The largest <c>backlog.md</c> read; one over it, a link or a non-regular file fails the request.
+    /// </summary>
+    public const int BacklogFileMax = 4 * 1024 * 1024;
+
+    /// <summary>The base branch every project's releases are counted on (job.py: BASE, via base_branch).</summary>
+    public const string Base = "develop";
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
+    private readonly string root;
+
+    private readonly string developDir;
+
+    private readonly WeekJobFiles jobFiles;
+
+    private readonly Dictionary<string, List<(string Mark, string Text)>?> backlogs = new(StringComparer.Ordinal);
+
+    private JsonObject? projects;
+
+    private bool projectsRead;
+
+    private IReadOnlyList<JsonObject>? jobs;
+
+    /// <summary>A resolver for one request over the factory root; <paramref name="developDir"/> is the config
+    /// value of <c>FACTORY_DEVELOP_DIR</c> (empty or <c>null</c>: the default), <paramref name="jobFiles"/> where
+    /// the job states are.</summary>
+    public WeekResolver(string root, string? developDir, WeekJobFiles jobFiles)
+    {
+        this.root = root;
+        this.developDir = DevelopDir(root, developDir);
+        this.jobFiles = jobFiles;
+    }
+
+    /// job.py: develop_dir — the config value, else <c>&lt;parent&gt;/&lt;root name&gt;-factory-develop</c>.
+    public static string DevelopDir(string root, string? configured)
+    {
+        if (!string.IsNullOrEmpty(configured))
+        {
+            return configured;
+        }
+
+        string trimmed = Path.TrimEndingDirectorySeparator(root);
+        return Path.Combine(Path.GetDirectoryName(trimmed) ?? trimmed, Path.GetFileName(trimmed) + "-factory-develop");
+    }
+
+    /// job.py: resolve_plan — the plan with <c>file</c>, each task's status and each release's tag state.
+    public async Task<JsonObject> ResolvePlan(JsonObject plan, string path)
+    {
+        jobs ??= JobStates();
+        JsonObject output = (JsonObject)plan.DeepClone();
+        output["file"] = Path.GetFileName(path);
+        JsonArray tasks = [];
+        foreach (JsonNode? task in (JsonArray)plan["tasks"]!)
+        {
+            tasks.Add(ResolveTask((JsonObject)task!));
+        }
+
+        JsonArray releases = [];
+        foreach (JsonNode? release in (JsonArray)plan["releases"]!)
+        {
+            releases.Add(await ResolveRelease((JsonObject)release!));
+        }
+
+        output["tasks"] = tasks;
+        output["releases"] = releases;
+        return output;
+    }
+
+    /// job.py: resolve_task — a copy of the task with status, waitsFor and, for a found ref, item {title, mark}.
+    public JsonObject ResolveTask(JsonObject task)
+    {
+        JsonObject output = (JsonObject)task.DeepClone();
+        string status;
+        List<string> waits;
+        if (task.ContainsKey("ref"))
+        {
+            PlanItemFound? found = PlanItem(WeekPlans.Text(task["ref"])!);
+            if (found is null)
+            {
+                (status, waits) = ("missing", []);
+            }
+            else
+            {
+                (status, waits) = ItemStatus(found.Project, found.Listed, found.Mark, found.Text);
+                output["item"] = new JsonObject { ["title"] = Title(found.Text), ["mark"] = found.Mark };
+            }
+        }
+        else
+        {
+            bool done = task["done"]?.GetValueKind() == JsonValueKind.True;
+            (status, waits) = (done ? "done" : "open", []);
+        }
+
+        if (status != "done" && task.ContainsKey("after") && !RefDone(WeekPlans.Text(task["after"])!))
+        {
+            waits.Add(WeekPlans.Text(task["after"])!);
+            if (status == "open")
+            {
+                status = "blocked";
+            }
+        }
+
+        output["status"] = status;
+        output["waitsFor"] = new JsonArray([.. waits.Select(name => (JsonNode?)JsonValue.Create(name))]);
+        return output;
+    }
+
+    /// job.py: resolve_release — a copy of the release with lastTag, mergesSince and status, from the read-only
+    /// <c>git tag --list v* --sort=-version:refname</c> and <c>git rev-list --count --merges --first-parent</c> runs.
+    public async Task<JsonObject> ResolveRelease(JsonObject release)
+    {
+        JsonObject output = (JsonObject)release.DeepClone();
+        output["lastTag"] = null;
+        output["mergesSince"] = null;
+        output["status"] = "missing";
+        string? project = FindProject(WeekPlans.Text(release["project"])!);
+        if (project is null)
+        {
+            return output;
+        }
+
+        string repo = project == "factory" ? root : Path.Combine(root, project);
+        string? tagOutput = await Git(repo, ["tag", "--list", "v*", "--sort=-version:refname"]);
+        if (tagOutput is null)
+        {
+            return output;
+        }
+
+        string[] names = SplitPython(tagOutput);
+        string? lastTag = names.FirstOrDefault(name => !DevelopTag().IsMatch(name));
+        if (lastTag is not null && !IsSafeTag(lastTag))
+        {
+            return output;
+        }
+
+        output["lastTag"] = lastTag;
+        string span = lastTag is null ? "refs/heads/" + Base : "refs/tags/" + lastTag + "..refs/heads/" + Base;
+        string? count = (await Git(repo, ["rev-list", "--count", "--merges", "--first-parent", span]))?.Trim();
+        if (count is null || count.Length == 0 || !count.All(char.IsAsciiDigit) || !int.TryParse(count, out int merges))
+        {
+            return output;
+        }
+
+        output["mergesSince"] = merges;
+        string? version = WeekPlans.Text(release["version"]);
+        if (version is not null && names.Contains("v" + version, StringComparer.Ordinal))
+        {
+            output["status"] = "released";
+        }
+        else if (release.ContainsKey("after") && !RefDone(WeekPlans.Text(release["after"])!))
+        {
+            output["status"] = "blocked";
+        }
+        else
+        {
+            output["status"] = merges == 0 ? "up-to-date" : "due";
+        }
+
+        return output;
+    }
+
+    /// <summary>Whether a tag may go into a git argument: <c>v</c> and at most 100 of <c>[0-9A-Za-z._+-]</c>.</summary>
+    public static bool IsSafeTag(string tag)
+    {
+        return SafeTag().IsMatch(tag);
+    }
+
+    /// job.py: plan_item — (project, items, mark, text) of the one backlog item a plan ref names, or <c>null</c>.
+    private PlanItemFound? PlanItem(string reference)
+    {
+        Match match = WeekPlans.PlanRefPattern().Match(reference);
+        string? project = FindProject(match.Groups[1].Value);
+        if (project is null)
+        {
+            return null;
+        }
+
+        List<(string Mark, string Text)> listed = Backlog(project) ?? [];
+        string number = Number(match.Groups[2].Value);
+        List<(string Mark, string Text)> found = [.. listed.Where(item => RefNumber(item.Text) == number)];
+        return found.Count == 1 ? new PlanItemFound(project, listed, found[0].Mark, found[0].Text) : null;
+    }
+
+    /// job.py: ref_done — whether a plan ref names a ticked backlog item.
+    private bool RefDone(string reference)
+    {
+        PlanItemFound? found = PlanItem(reference);
+        return found is not null && found.Mark == "x";
+    }
+
+    /// job.py: item_status — (status, waitsFor) of a backlog item: done, running, waiting, missing, blocked or open.
+    private (string Status, List<string> Waits) ItemStatus(
+        string project, List<(string Mark, string Text)> listed, string mark, string text)
+    {
+        if (mark == "x")
+        {
+            return ("done", []);
+        }
+
+        HashSet<string?> stages = StoryStages(project, Ref(text)!.Value.Link);
+        if (stages.Any(stage => stage is not null && Active.Contains(stage)))
+        {
+            return ("running", []);
+        }
+
+        if (mark is "h" or "?" || stages.Contains(Wait))
+        {
+            return ("waiting", []);
+        }
+
+        List<string> bad = [];
+        List<string> open = WaitsFor(project, text, listed, bad);
+        if (bad.Count > 0)
+        {
+            return ("missing", Qualified(project, bad));
+        }
+
+        return open.Count > 0 ? ("blocked", Qualified(project, open)) : ("open", []);
+    }
+
+    /// job.py: story_stages — the stages of the project's jobs whose <c>stories</c> list the item's story link.
+    private HashSet<string?> StoryStages(string project, string link)
+    {
+        string[] want = StoryParts(link);
+        HashSet<string?> stages = [];
+        foreach (JsonObject job in jobs ??= JobStates())
+        {
+            if (!JsonNode.DeepEquals(job["project"], JsonValue.Create(project))
+                || job["stories"] is not JsonArray stories)
+            {
+                continue;
+            }
+
+            if (stories.Any(story => WeekPlans.Text(story) is string path && StoryParts(path).SequenceEqual(want)))
+            {
+                stages.Add(job["stage"] is JsonNode stage ? StageKey(stage) : null);
+            }
+        }
+
+        return stages;
+    }
+
+    /// job.py: story_parts — the last two parts of a story path, split on <c>/</c> or <c>\</c>.
+    public static string[] StoryParts(string path)
+    {
+        string[] parts = path.Split('/', '\\');
+        return parts[Math.Max(0, parts.Length - 2)..];
+    }
+
+    /// job.py: qualified — <c>#3</c> of P becomes <c>P#3</c>.
+    public static List<string> Qualified(string project, List<string> names)
+    {
+        return [.. names.Select(name => name.StartsWith('#') ? project + name : name)];
+    }
+
+    /// job.py: waits_for (with <c>bad</c>) — the prerequisites of a line that are not merged yet; one that names no
+    /// item goes into <paramref name="bad"/>.
+    private List<string> WaitsFor(string project, string text, List<(string Mark, string Text)> own, List<string> bad)
+    {
+        List<string> output = [];
+        foreach (Match after in AfterPattern().Matches(text))
+        {
+            foreach (string part in after.Groups[1].Value.Split(';'))
+            {
+                string name = StripPython(part);
+                if (name.Length == 0)
+                {
+                    continue;
+                }
+
+                Match dep = DepPattern().Match(name);
+                string? other = !dep.Success ? null
+                    : dep.Groups[1].Success ? FindProject(dep.Groups[1].Value) : project;
+                if (other is null)
+                {
+                    bad.Add(name);
+                    continue;
+                }
+
+                List<(string Mark, string Text)> listed = other == project ? own : Backlog(other) ?? [];
+                string number = Number(dep.Groups[2].Value);
+                List<(string Mark, string Text)> found = [.. listed.Where(item => RefNumber(item.Text) == number)];
+                if (found.Count != 1)
+                {
+                    bad.Add(name);
+                    continue;
+                }
+
+                if (found[0].Mark != "x" || !Met(found[0].Text))
+                {
+                    output.Add(name);
+                }
+            }
+        }
+
+        return output;
+    }
+
+    /// job.py: met (unclaimed) — whether a ticked line is merged: the job after its <c>→</c> has no local
+    /// job state file, or is done.
+    private bool Met(string text)
+    {
+        Match match = DoneBy().Match(text);
+        string? stage = match.Success ? JobStage(match.Groups[1].Value) : null;
+        return stage is null || stage == "done";
+    }
+
+    /// job.py: job_stage — the stage of a job with a state file in the root's jobs folder ("unreadable" when it
+    /// can't be read), or <c>null</c> without one.
+    private string? JobStage(string id)
+    {
+        if (!JobIdPattern().IsMatch(id))
+        {
+            return null;
+        }
+
+        string folder = Path.Combine(JobsFolder(), id);
+        string file = Path.Combine(folder, jobFiles.StateFile);
+        if (!LExists(file))
+        {
+            return null;
+        }
+
+        JsonNode? stage = ReadJobState(folder)?["stage"];
+        return stage is not null && Truthy(stage) ? StageKey(stage) : "unreadable";
+    }
+
+    /// job.py: job_states / job_folders — every readable job state of the root's jobs folder, by folder name; dot
+    /// names, links and anything but a folder are skipped.
+    private List<JsonObject> JobStates()
+    {
+        string folder = JobsFolder();
+        List<string> names;
+        try
+        {
+            names = [.. Directory.EnumerateFileSystemEntries(folder).Select(entry => Path.GetFileName(entry))];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        names.Sort(StringComparer.Ordinal);
+        List<JsonObject> states = [];
+        foreach (string name in names)
+        {
+            DirectoryInfo info = new(Path.Combine(folder, name));
+            if (name.StartsWith('.') || !info.Exists || info.LinkTarget is not null
+                || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                continue;
+            }
+
+            if (ReadJobState(info.FullName) is JsonObject job)
+            {
+                states.Add(job);
+            }
+        }
+
+        return states;
+    }
+
+    /// job.py: read_job_state — a job folder's state file as an object (strict UTF-8, at most 1 MiB, not a link),
+    /// or <c>null</c>. The file is read relative to the opened folder (<see cref="SafeFileReader.ReadBytesAt(string,
+    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed.
+    private JsonObject? ReadJobState(string folder)
+    {
+        byte[]? data = SafeFileReader.ReadBytesAt(folder, jobFiles.StateFile, StateFileMax);
+        if (data is null || data.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return WeekPlans.ParseJson(StrictUtf8.GetString(data)) as JsonObject;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The root's jobs folder: <see cref="WeekJobFiles.JobsFolder"/> under the root.</summary>
+    private string JobsFolder()
+    {
+        return Path.Combine([root, .. jobFiles.JobsFolder.Split('/')]);
+    }
+
+    /// job.py: local_items — the (mark, text) items of a project's backlog.md from read_dir, or <c>null</c> when
+    /// it has none (here also for a GitHub backlog); cached per project as plan_item's <c>backlogs</c>.
+    private List<(string Mark, string Text)>? Backlog(string project)
+    {
+        if (backlogs.TryGetValue(project, out List<(string Mark, string Text)>? cached))
+        {
+            return cached;
+        }
+
+        List<(string Mark, string Text)>? listed = null;
+        if (!IsGithubBacklog(project))
+        {
+            string file = Path.Combine(ReadDir(project), "backlog.md");
+            listed = LExists(file) ? Items(file) : null;
+        }
+
+        backlogs[project] = listed;
+        return listed;
+    }
+
+    /// job.py: items — the <c>ITEM</c> lines of a backlog.md, read as strict UTF-8 with universal newlines.
+    /// Unlike job.py it reads only a regular file, not a link, of at most <see cref="BacklogFileMax"/> bytes,
+    /// checked with <c>lstat</c> and read through <see cref="SafeFileReader"/>; anything else throws, as a
+    /// non-UTF-8 backlog does.
+    public static List<(string Mark, string Text)> Items(string file)
+    {
+        byte[]? data = NoFollowStat.Of(file).Kind == PathKind.File
+            ? SafeFileReader.ReadBytes(file, BacklogFileMax)
+            : null;
+        if (data is null)
+        {
+            throw new InvalidDataException("backlog.md is a link, not a regular file or too large");
+        }
+
+        string text = StrictUtf8.GetString(data)
+            .Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        List<(string Mark, string Text)> listed = [];
+        foreach (string line in text.Split('\n'))
+        {
+            Match match = ItemPattern().Match(line);
+            if (match.Success)
+            {
+                listed.Add((match.Groups[1].Value, match.Groups[2].Value));
+            }
+        }
+
+        return listed;
+    }
+
+    /// job.py: read_dir — a project's folder, or for <c>factory</c> the develop worktree's <c>factory/</c> when it
+    /// is there, else the root's.
+    private string ReadDir(string project)
+    {
+        if (project != "factory")
+        {
+            return Path.Combine(root, project);
+        }
+
+        string where = Path.Combine(developDir, "factory");
+        return Directory.Exists(where) ? where : Path.Combine(root, "factory");
+    }
+
+    /// job.py: github_row — whether <c>factory/projects.json</c> gives the project <c>"backlog": "github"</c>. A
+    /// file that is there but can't be read as a JSON object throws, as job.py fails.
+    private bool IsGithubBacklog(string project)
+    {
+        if (!projectsRead)
+        {
+            projectsRead = true;
+            string file = Path.Combine(root, "factory", "projects.json");
+            if (LExists(file))
+            {
+                string? text = WeekPlans.SmallFile(file, ProjectsFileMax);
+                projects = (text is null ? null : WeekPlans.ParseJson(text)) as JsonObject
+                    ?? throw new InvalidDataException("projects.json");
+            }
+        }
+
+        return projects?[project] is JsonObject row && WeekPlans.Text(row["backlog"]) == "github";
+    }
+
+    /// job.py: find_project — <c>factory</c>, or the root folder whose name equals the name case-insensitively and
+    /// that is a project (<c>is_project</c>); else <c>null</c>.
+    public string? FindProject(string name)
+    {
+        if (name.ToLowerInvariant() == "factory")
+        {
+            return "factory";
+        }
+
+        try
+        {
+            return Directory.EnumerateFileSystemEntries(root).Select(entry => Path.GetFileName(entry))
+                .FirstOrDefault(entry => entry.ToLowerInvariant() == name.ToLowerInvariant() && IsProject(entry));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// job.py: is_project — not <c>factory</c>, not empty, no leading dot, with a <c>CLAUDE.md</c> file.
+    private bool IsProject(string name)
+    {
+        return name is not ("factory" or "") && !name.StartsWith('.')
+            && IsFile(Path.Combine(root, name, "CLAUDE.md"));
+    }
+
+    /// job.py: ref — (number, story link, title) of a numbered item line, or <c>null</c>.
+    public static (string Number, string Link, string Title)? Ref(string text)
+    {
+        Match match = RefPattern().Match(text);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        string rest = StripPython(AfterPattern().Replace(Before(match.Groups[3].Value, " → "), string.Empty));
+        return (Number(match.Groups[1].Value), match.Groups[2].Value, rest);
+    }
+
+    /// job.py: title — a numbered item's title, or the text before the first <c>: </c>.
+    public static string Title(string text)
+    {
+        return Ref(text)?.Title ?? StripPython(Before(Before(text, " → "), ": "));
+    }
+
+    /// <summary>A git run's stdout when it exits 0, else <c>null</c> (a throw counts as a failure).</summary>
+    private static async Task<string?> Git(string repo, IReadOnlyList<string> arguments)
+    {
+        try
+        {
+            GitResult result = await ProjectGit.Run(repo, arguments, ProjectGit.Timeout);
+            return result.Ok ? result.Output : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static string? RefNumber(string text)
+    {
+        return Ref(text)?.Number;
+    }
+
+    /// <summary>Python's <c>int()</c> of ASCII digits, as text: without leading zeros.</summary>
+    private static string Number(string digits)
+    {
+        string trimmed = digits.TrimStart('0');
+        return trimmed.Length == 0 ? "0" : trimmed;
+    }
+
+    private static string Before(string text, string separator)
+    {
+        int at = text.IndexOf(separator, StringComparison.Ordinal);
+        return at < 0 ? text : text[..at];
+    }
+
+    /// <summary>Python's <c>str.strip()</c>.</summary>
+    private static string StripPython(string text)
+    {
+        int start = 0;
+        int end = text.Length;
+        while (start < end && WeekPlans.IsPythonSpace(text[start]))
+        {
+            start++;
+        }
+
+        while (end > start && WeekPlans.IsPythonSpace(text[end - 1]))
+        {
+            end--;
+        }
+
+        return text[start..end];
+    }
+
+    /// <summary>Python's <c>str.split()</c>.</summary>
+    private static string[] SplitPython(string text)
+    {
+        List<string> parts = [];
+        StringBuilder current = new();
+        foreach (char character in text)
+        {
+            if (WeekPlans.IsPythonSpace(character))
+            {
+                if (current.Length > 0)
+                {
+                    parts.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+            else
+            {
+                current.Append(character);
+            }
+        }
+
+        if (current.Length > 0)
+        {
+            parts.Add(current.ToString());
+        }
+
+        return [.. parts];
+    }
+
+    /// <summary>Python truthiness of a JSON value (<c>null</c> is handled by the caller).</summary>
+    private static bool Truthy(JsonNode value)
+    {
+        return value switch
+        {
+            JsonObject obj => obj.Count > 0,
+            JsonArray list => list.Count > 0,
+            _ => value.GetValueKind() switch
+            {
+                JsonValueKind.False => false,
+                JsonValueKind.String => value.GetValue<string>().Length > 0,
+                JsonValueKind.Number => value.GetValue<JsonElement>().GetDouble() != 0,
+                _ => true,
+            },
+        };
+    }
+
+    /// <summary>A stage value as the set key: its string, else its JSON text (no ACTIVE or WAIT match).</summary>
+    private static string StageKey(JsonNode stage)
+    {
+        return WeekPlans.Text(stage) ?? "\u0000" + stage.ToJsonString();
+    }
+
+    /// <summary><c>os.path.isfile</c>: a regular file, links followed.</summary>
+    private static bool IsFile(string path)
+    {
+        return File.Exists(path);
+    }
+
+    /// <summary><c>os.path.lexists</c>: anything at the path, a dangling link too.</summary>
+    private static bool LExists(string path)
+    {
+        FileInfo info = new(path);
+        return info.Exists || info.LinkTarget is not null || Directory.Exists(path);
+    }
+
+    private sealed record PlanItemFound(string Project, List<(string Mark, string Text)> Listed, string Mark,
+        string Text);
+
+    /// job.py: ITEM (matched at the line start)
+    [GeneratedRegex(@"\A- \[([ x?h])\] (.*)", RegexOptions.CultureInvariant)]
+    private static partial Regex ItemPattern();
+
+    /// job.py: AFTER
+    [GeneratedRegex(@"\s*\(after: ([^)]*)\)", RegexOptions.CultureInvariant)]
+    private static partial Regex AfterPattern();
+
+    /// job.py: REF (matched at the start; ASCII digits)
+    [GeneratedRegex(@"\A\[#([0-9]+)\]\(([^)\s]+)\)\s*(.*)", RegexOptions.CultureInvariant)]
+    private static partial Regex RefPattern();
+
+    /// job.py: DONE_BY
+    [GeneratedRegex(@" → (\S+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex DoneBy();
+
+    /// job.py: DEP (full match; ASCII digits)
+    [GeneratedRegex(@"\A(?:([A-Za-z0-9_.-]+)#|#)([0-9]+)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DepPattern();
+
+    /// job.py: DEVELOP_TAG
+    [GeneratedRegex(@"-develop(?:\.[0-9]+)?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DevelopTag();
+
+    /// job.py: job_stage's id pattern
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,254}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex JobIdPattern();
+
+    [GeneratedRegex(@"\Av[0-9A-Za-z._+-]{0,100}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeTag();
+}

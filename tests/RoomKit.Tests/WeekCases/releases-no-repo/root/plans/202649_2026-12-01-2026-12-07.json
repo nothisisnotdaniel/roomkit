@@ -1,0 +1,22 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [],
+ "releases": [
+  {
+   "project": "Nope"
+  },
+  {
+   "project": "Times",
+   "version": "1.0.0"
+  },
+  {
+   "project": "factory",
+   "after": "Times#1"
+  }
+ ]
+}

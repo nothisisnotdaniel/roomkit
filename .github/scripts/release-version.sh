@@ -32,7 +32,7 @@ case "$title" in
 esac
 
 case "$title" in
-  *-develop*) refuse "PR title names a -develop version; RoomKit makes no develop releases" ;;
+  *-develop*) refuse "PR title names a -develop version; a push to develop makes those, a release PR never does" ;;
 esac
 
 version="${title#release v}"

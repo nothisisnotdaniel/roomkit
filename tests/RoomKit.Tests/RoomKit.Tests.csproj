@@ -19,10 +19,19 @@
     <Using Include="RoomKit" />
   </ItemGroup>
 
-  <!-- HostHooksScriptTests and BadgeScriptTests run these harnesses with node. -->
+  <!-- HostHooksScriptTests, BadgeScriptTests and EditRowScriptTests run these harnesses with node. -->
   <ItemGroup>
     <None Update="Shared\HostHooksHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\BadgeHarness.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Shared\EditRowHarness.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The weekly plan parity cases (WeekCases/README.md), read by WeekParityTests from the output folder. They are
+       None items only, so the Web SDK's JSON content rule neither copies them twice nor publishes them. -->
+  <ItemGroup>
+    <Content Remove="WeekCases/**" />
+    <None Remove="WeekCases/**" />
+    <None Include="WeekCases/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
