@@ -161,9 +161,9 @@ return answer.Response is null
   (`PlansConfigKey`; empty or `null`: `<root>/plans`), `developDir` the `FACTORY_DEVELOP_DIR` value (empty or
   `null`: `<parent>/<root name>-factory-develop`, where the factory's `backlog.md` is read when its `factory/`
   folder exists).
-- `WeekJobFiles(JobsFolder, StateFile)`: the job states are `<root>/<JobsFolder>/<id>/<StateFile>`. `JobsFolder` is
-  a plain relative path with `/` separators, `StateFile` one file name; anything else (absolute, `..`, empty, a
-  backslash or a separator in the file name) throws `ArgumentException`. A job in `spike`, `spec`, `build`,
+- `WeekJobFiles(JobsFolder, StateFile)`: the job states are `<root>/<JobsFolder>/<id>/<StateFile>`. `JobsFolder` is a
+  plain relative path with `/` separators, `StateFile` one file name; anything else (absolute, `.` or `..`, empty, a
+  backslash, `:`, NUL or a separator in the file name) throws `ArgumentException`. A job in `spike`, `spec`, `build`,
   `review` or `approve` whose `stories` list a task's story marks that task `running`.
 - `ListWeeks(today)`: one `WeekEntry` per plan in name order, `Current` on the last plan whose dates hold `today`
   and on no other; `null` when the plans folder can't be listed.

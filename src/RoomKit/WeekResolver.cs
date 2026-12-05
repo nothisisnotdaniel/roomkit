@@ -395,11 +395,12 @@ internal sealed partial class WeekResolver
     }
 
     /// job.py: read_job_state — a job folder's state file as an object (strict UTF-8, at most 1 MiB, not a link),
-    /// or <c>null</c>.
+    /// or <c>null</c>. The file is read relative to the opened folder (<see cref="SafeFileReader.ReadBytesAt(string,
+    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed.
     private JsonObject? ReadJobState(string folder)
     {
-        byte[]? data = WeekPlans.SmallBytes(Path.Combine(folder, jobFiles.StateFile), StateFileMax);
-        if (data is null)
+        byte[]? data = SafeFileReader.ReadBytesAt(folder, jobFiles.StateFile, StateFileMax);
+        if (data is null || data.Length == 0)
         {
             return null;
         }
