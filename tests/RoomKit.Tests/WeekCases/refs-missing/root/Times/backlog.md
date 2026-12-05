@@ -1,0 +1,4 @@
+- [ ] [#1](backlog/001-a.md) Dup one
+- [ ] [#1](backlog/001-b.md) Dup two
+- [ ] [#2](backlog/002-c.md) Bad after (after: Nope#1; #99; foo)
+- [ ] [#3](backlog/003-d.md) Fine

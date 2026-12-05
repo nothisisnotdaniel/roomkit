@@ -1,0 +1,21 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-08",
+  "to": "2026-12-14"
+ },
+ "goals": [
+  {
+   "title": "G",
+   "status": "open",
+   "note": ""
+  }
+ ],
+ "tasks": [
+  {
+   "text": "T",
+   "owner": "you"
+  }
+ ],
+ "releases": []
+}

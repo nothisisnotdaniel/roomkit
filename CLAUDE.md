@@ -21,7 +21,8 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
   - `RoomKit.slnx`, `Directory.Build.props` (nullable, implicit usings, code style in build), `.editorconfig`,
     `.gitattributes` (LF everywhere), `.gitignore` (`bin/`, `obj/`).
   - `src/RoomKit/`: the library (`RoomKitApp`, `RoomKitOptions`, `FactoryModule`, `IJobFormat` and the endpoints
-    and services), `wwwroot/` (the shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
+    and services; `WeekPlanReader.cs` (public) with the internal `WeekPlans.cs` and `WeekResolver.cs`, job.py's
+    weekly plan rules), `wwwroot/` (the shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
     `updater.sh`/`.ps1`, packed into the package).
   - `tests/RoomKit.Tests/`: the tests, the sample apps (`SampleRoom`, `CoreRoom`) and `Shared/` (fixtures:
     `TempFactoryRoot`, `TempTokenFolder`, `PushFakes`, `PushTestData`, `RepoCopy`, `WindowsReleaseFixture` and

@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [
+  {
+   "text": "Unknown project",
+   "owner": "you",
+   "ref": "Nope#1"
+  },
+  {
+   "text": "Duplicate",
+   "owner": "you",
+   "ref": "Times#1"
+  },
+  {
+   "text": "No such item",
+   "owner": "you",
+   "ref": "Times#50"
+  },
+  {
+   "text": "No backlog",
+   "owner": "you",
+   "ref": "Empty#1"
+  },
+  {
+   "text": "No CLAUDE.md",
+   "owner": "you",
+   "ref": "NoClaude#1"
+  },
+  {
+   "text": "Bad after",
+   "owner": "you",
+   "ref": "Times#2"
+  },
+  {
+   "text": "Leading zeros",
+   "owner": "you",
+   "ref": "Times#003"
+  },
+  {
+   "text": "After unknown",
+   "owner": "you",
+   "ref": "Times#3",
+   "after": "Nope#5"
+  }
+ ],
+ "releases": []
+}

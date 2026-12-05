@@ -1,0 +1,115 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [
+  {
+   "text": "Item 1",
+   "owner": "you",
+   "ref": "Times#1",
+   "item": {
+    "title": "Running item",
+    "mark": " "
+   },
+   "status": "running",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 2",
+   "owner": "you",
+   "ref": "Times#2",
+   "item": {
+    "title": "Needs-human item",
+    "mark": " "
+   },
+   "status": "waiting",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 3",
+   "owner": "you",
+   "ref": "Times#3",
+   "item": {
+    "title": "Ticked but not merged",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 4",
+   "owner": "you",
+   "ref": "Times#4",
+   "item": {
+    "title": "Waits on 3",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Times#3"
+   ]
+  },
+  {
+   "text": "Item 5",
+   "owner": "you",
+   "ref": "Times#5",
+   "item": {
+    "title": "Ticked and done",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 6",
+   "owner": "you",
+   "ref": "Times#6",
+   "item": {
+    "title": "Waits on 5",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 7",
+   "owner": "you",
+   "ref": "Times#7",
+   "item": {
+    "title": "Only another project's job and a dot folder",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 8",
+   "owner": "you",
+   "ref": "Times#8",
+   "item": {
+    "title": "Ticked, job unreadable",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Item 9",
+   "owner": "you",
+   "ref": "Times#9",
+   "item": {
+    "title": "Waits on 8 and 5",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Times#8"
+   ]
+  }
+ ],
+ "releases": [],
+ "file": "202649_2026-12-01-2026-12-07.json"
+}

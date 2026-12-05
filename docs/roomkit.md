@@ -41,6 +41,8 @@ The public types are few. Most of the code is `internal`. The public ones are:
 - Other machines' item claims (#409): `ClaimWatcher` (a hosted service of the factory module that reads
   `refs/factory/claims/*` from each repo's `origin` every 60 s, read-only), `ClaimState` and `ItemClaim`.
 - Safe file access: `SafeFileReader`, `SafeFileWriter`, `NoFollowStat`, `PathStat` and `PathKind`.
+- Weekly plans (#21): `WeekPlanReader`, `WeekJobFiles` and `WeekAnswer`, and the answer's records `WeekResponse`,
+  `WeekEntry`, `WeekPlan`, `WeekDates`, `WeekGoal`, `WeekTask`, `WeekItem` and `WeekRelease` (see Weekly plans).
 
 ## Core
 
@@ -133,6 +135,60 @@ fingerprint read jobs only through it:
 
 ControlRoom's format is `StateJsonJobFormat` (`factory/jobs/<id>/state.json` and `human.json`). The sample app in
 `tests/RoomKit.Tests` uses a different one (`work/jobs/<id>/job.txt`).
+
+## Weekly plans
+
+`WeekPlanReader` reads a factory's weekly plans (`plans/YYYYWW_<from>-<to>.json`) and resolves one week with the
+rules of the factory's `job.py week`, in process: it starts no Python and runs only two read-only git calls. The
+test data in `tests/RoomKit.Tests/WeekCases/` is job.py's own output, and `WeekParityTests` keeps the C# code equal
+to it. RoomKit maps no route for it; a host maps its own (for example `GET /api/week`):
+
+```csharp
+WeekPlanReader reader = new(root.Path, config[WeekPlanReader.PlansConfigKey],
+    config[FactoryBacklog.ConfigKey], new WeekJobFiles("factory/jobs", "<state file>"));
+if (!WeekPlanReader.TryReadQuery(context.Request.Query, out string? week))
+{
+    return Results.Content(WeekPlanReader.InvalidBody, "application/json", statusCode: 400);
+}
+
+WeekAnswer answer = await reader.Answer(week, DateOnly.FromDateTime(time.GetLocalNow().DateTime));
+return answer.Response is null
+    ? Results.Content(answer.ErrorBody, "application/json", statusCode: answer.StatusCode)
+    : Results.Json(answer.Response);
+```
+
+- `new WeekPlanReader(factoryRoot, plansDir, developDir, jobs)`: `plansDir` is the `FACTORY_PLANS_DIR` config value
+  (`PlansConfigKey`; empty or `null`: `<root>/plans`), `developDir` the `FACTORY_DEVELOP_DIR` value (empty or
+  `null`: `<parent>/<root name>-factory-develop`, where the factory's `backlog.md` is read when its `factory/`
+  folder exists).
+- `WeekJobFiles(JobsFolder, StateFile)`: the job states are `<root>/<JobsFolder>/<id>/<StateFile>`. `JobsFolder` is a
+  plain relative path with `/` separators, `StateFile` one file name; anything else (absolute, `.` or `..`, empty, a
+  backslash, `:`, NUL or a separator in the file name) throws `ArgumentException`. A job in `spike`, `spec`, `build`,
+  `review` or `approve` whose `stories` list a task's story marks that task `running`.
+- `ListWeeks(today)`: one `WeekEntry` per plan in name order, `Current` on the last plan whose dates hold `today`
+  and on no other; `null` when the plans folder can't be listed.
+- `ResolveJson(week)`: the plan as `job.py week --json --week <week>` prints it, or `null` on any failure.
+- `Answer(week, today)` never throws. `null` week: `200` with the current week's plan, or `Week` and `Plan` `null`
+  when none is current. A listed week: `200` with its plan. A malformed week: `400` `InvalidBody`
+  (`{"error":"invalid"}`) before anything is read. A well-formed week that is not listed: `404` `NoPlanBody`
+  (`{"error":"no_plan"}`). A missing plans folder, a doubled week, a plan that breaks the rules, an unreadable
+  backlog or any other failure: `502` `FailedBody` (`{"error":"week_failed"}`). No error body holds a path,
+  exception text or git output.
+- `IsWeek(value)`: `YYYYWW` with a week `01`–`53`. `TryReadQuery(query, out week)`: no query (week `null`) or
+  exactly one `week` parameter with one well-formed value; anything else is `false` (answer `400`).
+- `WeekResponse` serialized with `JsonSerializerDefaults.Web` (what `Results.Json` uses) is
+  `{weeks:[{week,from,to,current}], week, plan}`; the plan holds `week{from,to}`, `file`,
+  `goals[{title,status,note}]`, `tasks[{text,owner,ref?,after?,status,waitsFor[],item?{title,mark}}]` and
+  `releases[{project,version?,after?,lastTag,mergesSince,status}]` (`?`: left out when null).
+
+Safe reads: every file is checked with `lstat` and read through `SafeFileReader`, never through a link or from a
+FIFO: the plan (at most 1 MiB), each referenced `backlog.md` (at most 4 MiB; anything else there fails the week),
+`<root>/factory/projects.json` (at most 64 KiB) and each job state (at most 1 MiB; a linked one is skipped). Per
+release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`, then
+`rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without a
+tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice, unlike
+job.py: a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a records clone are not
+read, refs and prerequisites take ASCII digits only, and a linked, non-regular or over-cap file is never followed.
 
 ## Web assets and tabs
 

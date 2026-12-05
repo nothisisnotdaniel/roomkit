@@ -86,7 +86,8 @@ internal sealed class RepoCopy : IDisposable
         }
     }
 
-    private static void CopyFolder(string from, string to)
+    /// <summary>Copies a folder with every file (dot files too) and sub folder but <c>bin</c> and <c>obj</c>.</summary>
+    public static void CopyFolder(string from, string to)
     {
         Directory.CreateDirectory(to);
         foreach (string file in Directory.GetFiles(from))

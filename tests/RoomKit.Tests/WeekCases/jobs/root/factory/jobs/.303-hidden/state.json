@@ -1,0 +1,7 @@
+{
+ "project": "Times",
+ "stage": "build",
+ "stories": [
+  "backlog/007-other.md"
+ ]
+}

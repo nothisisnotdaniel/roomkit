@@ -1,0 +1,9 @@
+- [ ] [#1](backlog/001-run.md) Running item
+- [ ] [#2](backlog/002-wait.md) Needs-human item
+- [x] [#3](backlog/003-merged.md) Ticked but not merged → 200-open-job
+- [ ] [#4](backlog/004-dep.md) Waits on 3 (after: #3)
+- [x] [#5](backlog/005-ok.md) Ticked and done → 201-done-job
+- [ ] [#6](backlog/006-dep.md) Waits on 5 (after: #5)
+- [ ] [#7](backlog/007-other.md) Only another project's job and a dot folder
+- [x] [#8](backlog/008-bad.md) Ticked, job unreadable → 202-bad-job
+- [ ] [#9](backlog/009-dep.md) Waits on 8 and 5 (after: #8; #5)

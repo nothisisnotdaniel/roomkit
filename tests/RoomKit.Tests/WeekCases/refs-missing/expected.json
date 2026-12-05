@@ -1,0 +1,87 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [
+  {
+   "text": "Unknown project",
+   "owner": "you",
+   "ref": "Nope#1",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "Duplicate",
+   "owner": "you",
+   "ref": "Times#1",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "No such item",
+   "owner": "you",
+   "ref": "Times#50",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "No backlog",
+   "owner": "you",
+   "ref": "Empty#1",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "No CLAUDE.md",
+   "owner": "you",
+   "ref": "NoClaude#1",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "Bad after",
+   "owner": "you",
+   "ref": "Times#2",
+   "item": {
+    "title": "Bad after",
+    "mark": " "
+   },
+   "status": "missing",
+   "waitsFor": [
+    "Nope#1",
+    "Times#99",
+    "foo"
+   ]
+  },
+  {
+   "text": "Leading zeros",
+   "owner": "you",
+   "ref": "Times#003",
+   "item": {
+    "title": "Fine",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "After unknown",
+   "owner": "you",
+   "ref": "Times#3",
+   "after": "Nope#5",
+   "item": {
+    "title": "Fine",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Nope#5"
+   ]
+  }
+ ],
+ "releases": [],
+ "file": "202649_2026-12-01-2026-12-07.json"
+}
