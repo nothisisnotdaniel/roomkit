@@ -158,6 +158,11 @@ internal sealed partial class WeekResolver
         }
 
         string repo = project == "factory" ? root : Path.Combine(root, project);
+        if (!IsUnlinkedRepo(project, repo))
+        {
+            return output;
+        }
+
         string? tagOutput = await Git(repo, ["tag", "--list", "v*", "--sort=-version:refname"]);
         if (tagOutput is null)
         {
@@ -166,7 +171,7 @@ internal sealed partial class WeekResolver
 
         string[] names = SplitPython(tagOutput);
         string? lastTag = names.FirstOrDefault(name => !DevelopTag().IsMatch(name));
-        if (lastTag is not null && !IsSafeTag(lastTag))
+        if ((lastTag is not null && !IsSafeTag(lastTag)) || !IsUnlinkedRepo(project, repo))
         {
             return output;
         }
@@ -573,6 +578,14 @@ internal sealed partial class WeekResolver
     public static string Title(string text)
     {
         return Ref(text)?.Title ?? StripPython(Before(Before(text, " → "), ": "));
+    }
+
+    /// <summary>Whether a project's repo folder is still no link right before (and between) the git calls, which run
+    /// in it by path; this narrows the window after <see cref="IsProject"/> (the root itself is not re-checked).
+    /// </summary>
+    private static bool IsUnlinkedRepo(string project, string repo)
+    {
+        return project == "factory" || IsUnlinked(repo, PathKind.Directory);
     }
 
     /// <summary>A git run's stdout when it exits 0, else <c>null</c> (a throw counts as a failure).</summary>
