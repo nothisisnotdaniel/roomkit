@@ -62,6 +62,8 @@ public sealed class SourceScanTests
         AssertHas(source, "WeekResolver.cs", "@\"\\Av[0-9A-Za-z._+-]{0,100}\\z\"");
         Assert.Equal(2, source.Split("await Git(", StringSplitOptions.None).Length - 1);
         Assert.Single(source.Split("ProjectGit.Run(", StringSplitOptions.None).Skip(1));
+        AssertHas(source, "WeekResolver.cs",
+            "Items(SafeFileReader.ReadBytesAt(folder, BacklogFileName, BacklogFileMax))");
         foreach (string name in new[] { "WeekResolver.cs", "WeekPlans.cs", "WeekPlanReader.cs" })
         {
             string text = Read(name);

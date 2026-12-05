@@ -11,8 +11,9 @@ namespace RoomKit;
 /// named in its <c>job.py:</c> comment; keep them in step (the <c>WeekCases</c> test data shows a difference). One
 /// instance serves one request: it caches the backlogs and reads the job states once. By choice, unlike job.py: a
 /// project whose <c>factory/projects.json</c> row says <c>"backlog": "github"</c> has no backlog here, jobs only in
-/// the records clone are not read, refs and prerequisites take ASCII digits only, and a last tag outside
-/// <see cref="IsSafeTag"/> gives <c>missing</c>. A backlog that can't be read throws, as job.py fails.</summary>
+/// the records clone are not read, refs and prerequisites take ASCII digits only, a last tag outside
+/// <see cref="IsSafeTag"/> gives <c>missing</c>, and a project folder or <c>CLAUDE.md</c> that is a link (or reparse
+/// point) is no project. A backlog that can't be read throws, as job.py fails.</summary>
 internal sealed partial class WeekResolver
 {
     /// job.py: ACTIVE
@@ -34,6 +35,9 @@ internal sealed partial class WeekResolver
     /// <summary>The largest <c>backlog.md</c> read; one over it, a link or a non-regular file fails the request.
     /// </summary>
     public const int BacklogFileMax = 4 * 1024 * 1024;
+
+    /// <summary>A project's backlog file, read inside its folder.</summary>
+    private const string BacklogFileName = "backlog.md";
 
     /// <summary>The base branch every project's releases are counted on (job.py: BASE, via base_branch).</summary>
     public const string Base = "develop";
@@ -422,7 +426,10 @@ internal sealed partial class WeekResolver
     }
 
     /// job.py: local_items — the (mark, text) items of a project's backlog.md from read_dir, or <c>null</c> when
-    /// it has none (here also for a GitHub backlog); cached per project as plan_item's <c>backlogs</c>.
+    /// it has none (here also for a GitHub backlog); cached per project as plan_item's <c>backlogs</c>. A project's
+    /// (not <c>factory</c>'s) file is read relative to its folder opened without following links
+    /// (<see cref="SafeFileReader.ReadBytesAt(string, string, long)"/>), so a folder swapped for a link after
+    /// <see cref="IsProject"/> is not followed on Unix.
     private List<(string Mark, string Text)>? Backlog(string project)
     {
         if (backlogs.TryGetValue(project, out List<(string Mark, string Text)>? cached))
@@ -433,8 +440,14 @@ internal sealed partial class WeekResolver
         List<(string Mark, string Text)>? listed = null;
         if (!IsGithubBacklog(project))
         {
-            string file = Path.Combine(ReadDir(project), "backlog.md");
-            listed = LExists(file) ? Items(file) : null;
+            string folder = ReadDir(project);
+            string file = Path.Combine(folder, BacklogFileName);
+            if (LExists(file))
+            {
+                listed = project == "factory"
+                    ? Items(file)
+                    : Items(SafeFileReader.ReadBytesAt(folder, BacklogFileName, BacklogFileMax));
+            }
         }
 
         backlogs[project] = listed;
@@ -447,9 +460,15 @@ internal sealed partial class WeekResolver
     /// non-UTF-8 backlog does.
     public static List<(string Mark, string Text)> Items(string file)
     {
-        byte[]? data = NoFollowStat.Of(file).Kind == PathKind.File
+        return Items(NoFollowStat.Of(file).Kind == PathKind.File
             ? SafeFileReader.ReadBytes(file, BacklogFileMax)
-            : null;
+            : null);
+    }
+
+    /// <summary>The <c>ITEM</c> lines of a backlog.md's bytes as <see cref="Items(string)"/> reads them; <c>null</c>
+    /// (a link, a non-regular file or one over the cap) throws.</summary>
+    private static List<(string Mark, string Text)> Items(byte[]? data)
+    {
         if (data is null)
         {
             throw new InvalidDataException("backlog.md is a link, not a regular file or too large");
@@ -522,11 +541,19 @@ internal sealed partial class WeekResolver
         }
     }
 
-    /// job.py: is_project — not <c>factory</c>, not empty, no leading dot, with a <c>CLAUDE.md</c> file.
+    /// job.py: is_project — not <c>factory</c>, not empty, no leading dot, with a <c>CLAUDE.md</c> file. Unlike
+    /// job.py neither the folder nor its <c>CLAUDE.md</c> may be a link or reparse point: both are checked without
+    /// following links (<see cref="NoFollowStat"/>), so a linked folder never pulls a backlog or tags from outside
+    /// the root.
     private bool IsProject(string name)
     {
-        return name is not ("factory" or "") && !name.StartsWith('.')
-            && IsFile(Path.Combine(root, name, "CLAUDE.md"));
+        if (name is "factory" or "" || name.StartsWith('.'))
+        {
+            return false;
+        }
+
+        string folder = Path.Combine(root, name);
+        return IsUnlinked(folder, PathKind.Directory) && IsUnlinked(Path.Combine(folder, "CLAUDE.md"), PathKind.File);
     }
 
     /// job.py: ref — (number, story link, title) of a numbered item line, or <c>null</c>.
@@ -650,10 +677,23 @@ internal sealed partial class WeekResolver
         return WeekPlans.Text(stage) ?? "\u0000" + stage.ToJsonString();
     }
 
-    /// <summary><c>os.path.isfile</c>: a regular file, links followed.</summary>
-    private static bool IsFile(string path)
+    /// <summary>Whether the path itself, links not followed, is of <paramref name="kind"/> and no reparse point (a
+    /// Windows link or junction).</summary>
+    private static bool IsUnlinked(string path, PathKind kind)
     {
-        return File.Exists(path);
+        if (NoFollowStat.Of(path).Kind != kind)
+        {
+            return false;
+        }
+
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary><c>os.path.lexists</c>: anything at the path, a dangling link too.</summary>
