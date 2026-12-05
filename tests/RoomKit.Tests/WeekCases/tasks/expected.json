@@ -1,0 +1,195 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [
+  {
+   "title": "Ship the week page",
+   "status": "open",
+   "note": "first"
+  },
+  {
+   "title": "Café ☕",
+   "status": "reached",
+   "note": ""
+  },
+  {
+   "title": "Dropped",
+   "status": "dropped",
+   "note": "too big"
+  }
+ ],
+ "tasks": [
+  {
+   "text": "Done item",
+   "owner": "you",
+   "ref": "Times#1",
+   "item": {
+    "title": "Done item",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Open item",
+   "owner": "you",
+   "ref": "Times#2",
+   "item": {
+    "title": "Open item",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Blocked",
+   "owner": "you",
+   "ref": "Times#3",
+   "item": {
+    "title": "Blocked by an open one",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Times#2"
+   ]
+  },
+  {
+   "text": "Human",
+   "owner": "you",
+   "ref": "Times#4",
+   "item": {
+    "title": "Human item",
+    "mark": "h"
+   },
+   "status": "waiting",
+   "waitsFor": []
+  },
+  {
+   "text": "Approve",
+   "owner": "collaborator",
+   "ref": "Times#5",
+   "item": {
+    "title": "Awaiting approval",
+    "mark": "?"
+   },
+   "status": "waiting",
+   "waitsFor": []
+  },
+  {
+   "text": "After done",
+   "owner": "you",
+   "ref": "Times#6",
+   "item": {
+    "title": "After a done one",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "After factory",
+   "owner": "factory",
+   "ref": "Times#7",
+   "item": {
+    "title": "After the factory",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "factory#2"
+   ]
+  },
+  {
+   "text": "Colon",
+   "owner": "you",
+   "ref": "Times#8",
+   "item": {
+    "title": "Title: with a colon",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Lower case project",
+   "owner": "you",
+   "ref": "times#2",
+   "after": "Times#1",
+   "item": {
+    "title": "Open item",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Factory item",
+   "owner": "factory",
+   "ref": "Factory#1",
+   "item": {
+    "title": "Factory done",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Open after open",
+   "owner": "you",
+   "ref": "Times#2",
+   "after": "Times#3",
+   "item": {
+    "title": "Open item",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Times#3"
+   ]
+  },
+  {
+   "text": "Done by hand",
+   "owner": "you",
+   "done": true,
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Done by hand after open",
+   "owner": "you",
+   "done": true,
+   "after": "Times#2",
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Not done",
+   "owner": "you",
+   "done": false,
+   "after": "Times#2",
+   "status": "blocked",
+   "waitsFor": [
+    "Times#2"
+   ]
+  },
+  {
+   "text": "Plain",
+   "owner": "collaborator",
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Plain after done",
+   "owner": "you",
+   "after": "Times#1",
+   "status": "open",
+   "waitsFor": []
+  }
+ ],
+ "releases": [],
+ "file": "202649_2026-12-01-2026-12-07.json"
+}

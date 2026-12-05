@@ -1,0 +1,32 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [],
+ "tasks": [],
+ "releases": [
+  {
+   "project": "Nope",
+   "lastTag": null,
+   "mergesSince": null,
+   "status": "missing"
+  },
+  {
+   "project": "Times",
+   "version": "1.0.0",
+   "lastTag": null,
+   "mergesSince": null,
+   "status": "missing"
+  },
+  {
+   "project": "factory",
+   "after": "Times#1",
+   "lastTag": null,
+   "mergesSince": null,
+   "status": "missing"
+  }
+ ],
+ "file": "202649_2026-12-01-2026-12-07.json"
+}

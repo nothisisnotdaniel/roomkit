@@ -1,0 +1,2 @@
+- [x] [#1](backlog/001-x.md) Factory done in the root
+- [x] [#2](backlog/002-y.md) Factory open
