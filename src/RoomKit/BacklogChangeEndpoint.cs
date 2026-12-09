@@ -48,13 +48,15 @@ internal sealed record FileChange(string RelativePath, string FullPath, byte[]? 
 /// <c>origin</c>).</summary>
 internal sealed record ChangeTarget(ProjectFolder Folder, string Repo, string Prefix, bool OnDevelop);
 
-/// <summary>What a change writes and commits, or the refusal (<c>Error</c> with its status).</summary>
+/// <summary>What a change writes and commits, or the refusal (<c>Error</c> with its status, and for
+/// <c>waited_on</c> the <c>Waiting</c> item numbers).</summary>
 internal sealed record ChangePlan(
     IReadOnlyList<FileChange> Files,
     string Message,
     byte[] BacklogBytes,
     int Status = StatusCodes.Status200OK,
-    string? Error = null)
+    string? Error = null,
+    IReadOnlyList<int>? Waiting = null)
 {
     public static ChangePlan Refused(int status, string error)
     {
@@ -251,7 +253,9 @@ internal static class BacklogChangeEndpoint
         ChangePlan plan = Plan(project, request, text, file, today);
         if (plan.Error is not null)
         {
-            return Error(plan.Status, plan.Error);
+            return plan.Waiting is null
+                ? Error(plan.Status, plan.Error)
+                : WaitingError(plan.Status, plan.Error, plan.Waiting);
         }
 
         List<FileChange> applied = [];
@@ -404,7 +408,10 @@ internal static class BacklogChangeEndpoint
 
         if (BacklogEditor.WaitedOn(text, line, project.Name))
         {
-            return ChangePlan.Refused(StatusCodes.Status409Conflict, WaitedOn);
+            return ChangePlan.Refused(StatusCodes.Status409Conflict, WaitedOn) with
+            {
+                Waiting = BacklogEditor.WaitingItems(text, line, project.Name),
+            };
         }
 
         byte[] bytes = edit.Text.ToBytes();
@@ -957,5 +964,13 @@ internal static class BacklogChangeEndpoint
     private static IResult Error(int status, string error)
     {
         return Results.Content("{\"error\":\"" + error + "\"}", "application/json", statusCode: status);
+    }
+
+    /// <summary>A refusal that names the waiting item numbers: <c>{"error":"…","waiting":[5,7]}</c>.</summary>
+    private static IResult WaitingError(int status, string error, IReadOnlyList<int> waiting)
+    {
+        string numbers = string.Join(",", waiting.Select(number => number.ToString(CultureInfo.InvariantCulture)));
+        return Results.Content(
+            "{\"error\":\"" + error + "\",\"waiting\":[" + numbers + "]}", "application/json", statusCode: status);
     }
 }

@@ -2,10 +2,10 @@
 
 // Runs the EditRowScriptTests checks: loads the real edit.js into a node:vm context with stub globals (document,
 // element, confirm, authFetch and the app.js helpers it calls), builds the edit row of a [?], [ ], [h] and [x] line,
-// clicks Drop with confirm answering false and then true, and prints the buttons, the confirm texts, the requests
-// and the edit notice text as one JSON line. Usage: node EditRowHarness.js <scenario.json>, where the file holds
-// { "wwwroot": "<folder>" }. No timer and no network: authFetch answers from a script, and every wait is on the
-// promise changeAndReload returned.
+// clicks Drop with confirm answering false and then true (and on 409 waited_on answers with and without waiting item
+// numbers), and prints the buttons, the confirm texts, the requests and the edit notice text as one JSON line.
+// Usage: node EditRowHarness.js <scenario.json>, where the file holds { "wwwroot": "<folder>" }. No timer and no
+// network: authFetch answers from a script, and every wait is on the promise changeAndReload returned.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -163,6 +163,15 @@ async function clickDrop(mark, answer, reply) {
     approvedYes: await clickDrop(" ", true, { status: 409, body: { error: "waited_on", detail: "server text" } }),
   };
   result.noticeError = elements.get("edit-notice").classList.contains("edit-notice-error");
+  // 409 waited_on answers with waiting item numbers: one, several (with a repeat), empty and only invalid entries.
+  const waited = (waiting) => clickDrop(" ", true,
+    { status: 409, body: { error: "waited_on", waiting: waiting, detail: "server text" } });
+  result.waitedOne = await waited([5]);
+  result.waitedOneError = elements.get("edit-notice").classList.contains("edit-notice-error");
+  result.waitedTwo = await waited([5, 7, 5]);
+  result.waitedEmpty = await waited([]);
+  result.waitedInvalid = await waited(["5", -1, 0, 2.5, null, { n: 5 }]);
+  result.waitedNotArray = await waited("#5");
   process.stdout.write(JSON.stringify(result) + "\n");
 })().catch((error) => {
   process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");

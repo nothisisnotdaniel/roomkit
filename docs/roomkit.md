@@ -95,7 +95,9 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
 - The `drop` action of `/api/backlog/change` (`BacklogEditor.Drop`) removes a `[?]` or `[ ]` line and its story
   file in one commit (`backlog: drop #N`). It is refused as `409 waited_on` before anything is written when
   `BacklogEditor.WaitedOn` finds another open line of the same backlog with `(after: #N)` (or
-  `(after: <Project>#N)` naming this project, ignoring case); a `[x]` line's wait does not count. In `edit.js`,
+  `(after: <Project>#N)` naming this project, ignoring case); a `[x]` line's wait does not count. The refusal's
+  `waiting` field lists the numbers of the waiting items (`BacklogEditor.WaitingItems`, in file order; empty when
+  only unnumbered lines wait), and the `edit.js` notice names them (`Item #5 waits for this one`). In `edit.js`,
   Drop shows on `[?]` and `[ ]` rows, each with its own confirm text.
 - The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and

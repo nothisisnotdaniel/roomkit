@@ -62,6 +62,25 @@ const ChangeErrors = {
   failed: "The change failed. Reload to see whether it was saved.",
 };
 
+// The waited_on notice that names the waiting items: fixed text plus the numbers of data.waiting that are positive
+// integers (anything else is ignored). Without one it is the fixed waited_on text.
+function waitedOnText(data) {
+  const waiting = data && Array.isArray(data.waiting) ? data.waiting : [];
+  const numbers = [];
+  for (const value of waiting) {
+    if (Number.isSafeInteger(value) && value > 0 && !numbers.includes(value)) {
+      numbers.push(value);
+    }
+  }
+  if (numbers.length === 0) {
+    return ChangeErrors.waited_on;
+  }
+  const names = numbers.map((number) => "#" + number).join(", ");
+  return numbers.length === 1
+    ? "Item " + names + " waits for this one (after:). Change or drop " + names + " first. Nothing was changed."
+    : "Items " + names + " wait for this one (after:). Change or drop them first. Nothing was changed.";
+}
+
 // Projects in edit mode survive a reload of the list.
 const editingProjects = new Set();
 let changeBusy = false;
@@ -131,6 +150,10 @@ async function sendChange(body) {
     return true;
   }
   const code = data && typeof data.error === "string" ? data.error : "";
+  if (code === "waited_on") {
+    showEditNotice(waitedOnText(data), true);
+    return false;
+  }
   showEditNotice(Object.prototype.hasOwnProperty.call(ChangeErrors, code) ? ChangeErrors[code] : ChangeErrors.failed,
     true);
   return false;

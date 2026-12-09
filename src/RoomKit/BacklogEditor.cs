@@ -160,9 +160,33 @@ public static partial class BacklogEditor
     /// separated by <c>,</c>, <c>;</c> or spaces, as <c>job.py</c> reads them.</summary>
     public static bool WaitedOn(EditableText text, int line, string projectName)
     {
+        return Waiters(text, line, projectName).Any();
+    }
+
+    /// <summary>The numbers of the numbered lines that <see cref="WaitedOn"/> finds waiting for
+    /// <paramref name="line"/>, in file order and each once; empty when none waits or only unnumbered lines
+    /// do.</summary>
+    public static IReadOnlyList<int> WaitingItems(EditableText text, int line, string projectName)
+    {
+        List<int> numbers = [];
+        foreach (int waiter in Waiters(text, line, projectName))
+        {
+            if (NumberedEntry(text, waiter)?.Number is int number && !numbers.Contains(number))
+            {
+                numbers.Add(number);
+            }
+        }
+
+        return numbers;
+    }
+
+    /// <summary>The indexes of the open lines other than <paramref name="line"/> whose <c>(after: …)</c> names the
+    /// number of <paramref name="line"/>; nothing when that line is not numbered.</summary>
+    private static IEnumerable<int> Waiters(EditableText text, int line, string projectName)
+    {
         if (NumberedEntry(text, line)?.Number is not int number)
         {
-            return false;
+            yield break;
         }
 
         for (int i = 0; i < text.Lines.Count; i++)
@@ -187,12 +211,11 @@ public static partial class BacklogEditor
                     && waited == number
                     && (project.Length == 0 || string.Equals(project, projectName, StringComparison.OrdinalIgnoreCase)))
                 {
-                    return true;
+                    yield return i;
+                    break;
                 }
             }
         }
-
-        return false;
     }
 
     /// <summary>Moves an open line: <c>Top</c> puts it before the first item that is not done, or before the stop
