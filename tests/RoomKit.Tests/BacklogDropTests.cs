@@ -6,9 +6,10 @@ using System.Text.Json;
 namespace RoomKit.Tests;
 
 /// <summary>Dropping a <c>[?]</c> or <c>[ ]</c> line: <see cref="BacklogEditor.Drop"/> on in-memory text (AC-1, AC-2),
-/// <see cref="BacklogEditor.WaitedOn"/>, and <c>POST /api/backlog/change</c> with <c>action: "drop"</c> on a temp
-/// project repo on <c>develop</c> with no remote (AC-3 to AC-7). Each test has its own <see cref="TempFactoryRoot"/>,
-/// deleted on dispose; the clock is the factory's <see cref="FakeTime"/>.</summary>
+/// <see cref="BacklogEditor.WaitedOn"/>, <see cref="BacklogEditor.WaitingItems"/>, and
+/// <c>POST /api/backlog/change</c> with <c>action: "drop"</c> on a temp project repo on <c>develop</c> with no remote
+/// (AC-3 to AC-7). Each test has its own <see cref="TempFactoryRoot"/>, deleted on dispose; the clock is the
+/// factory's <see cref="FakeTime"/>.</summary>
 public sealed class BacklogDropTests : IDisposable
 {
     private const string Project = "Alpha";
@@ -120,6 +121,32 @@ public sealed class BacklogDropTests : IDisposable
     }
 
     [Theory]
+    [InlineData("- [ ] [#5](backlog/005-e.md) E (after: #2)", new[] { 5 })]
+    [InlineData("- [h] [#5](backlog/005-e.md) E (after: alpha#2) → job", new[] { 5 })]
+    [InlineData("- [x] [#5](backlog/005-e.md) E (after: #2)", new int[0])]
+    [InlineData("- [ ] [#5](backlog/005-e.md) E (after: Other#2)", new int[0])]
+    [InlineData("- [ ] Plain (after: #2)", new int[0])]
+    [InlineData("- [?] [#7](backlog/007-g.md) G (after: #2)\n- [ ] Plain (after: #2)\n- [ ] [#5](backlog/005-e.md) E (after: #1, #2)",
+        new[] { 7, 5 })]
+    [InlineData("- [ ] [#5](backlog/005-e.md) E (after: #2; Alpha#2)\n- [ ] [#5](backlog/005-f.md) F (after: #2)",
+        new[] { 5 })]
+    public void WaitingItems_NamesEachOpenNumberedWaiterOnce_InFileOrder(string others, int[] expected)
+    {
+        EditableText text = Parse("- [ ] [#2](backlog/002-b.md) B\n" + others + "\n");
+
+        Assert.Equal(expected, BacklogEditor.WaitingItems(text, 0, Project));
+    }
+
+    [Fact]
+    public void WaitingItems_IsEmptyForAnUnnumberedItemAndAnOwnWait()
+    {
+        EditableText own = Parse("- [ ] Plain\n- [ ] [#2](backlog/002-b.md) B (after: #2)\n");
+
+        Assert.Empty(BacklogEditor.WaitingItems(own, 0, Project));
+        Assert.Empty(BacklogEditor.WaitingItems(own, 1, Project));
+    }
+
+    [Theory]
     [InlineData(" ", 0)]
     [InlineData("?", 1)]
     public async Task Drop_OpenOrProposedLine_CommitsLineAndStoryRemoval(string mark, int line)
@@ -174,6 +201,22 @@ public sealed class BacklogDropTests : IDisposable
         await AssertRefused(folder, 0, HttpStatusCode.Conflict, BacklogChangeEndpoint.WaitedOn);
     }
 
+    [Theory]
+    [InlineData("- [ ] [#5](backlog/005-five.md) Five (after: #1)", new[] { 5 })]
+    [InlineData("- [ ] [#4](backlog/004-four.md) Four (after: Alpha#1)\n- [h] [#5](backlog/005-five.md) Five (after: #2, #1)",
+        new[] { 4, 5 })]
+    [InlineData("- [ ] Plain (after: #1)", new int[0])]
+    public async Task Drop_WaitedOnItem_NamesTheWaitingItems(string waiting, int[] expected)
+    {
+        string backlog = "- [ ] [#1](backlog/001-one.md) One\n- [ ] [#2](backlog/002-two.md) Two\n" + waiting + "\n";
+        string folder = Setup(backlog);
+
+        JsonElement answer = await AssertRefused(folder, 0, HttpStatusCode.Conflict, BacklogChangeEndpoint.WaitedOn);
+
+        int[] named = [.. answer.GetProperty("waiting").EnumerateArray().Select(number => number.GetInt32())];
+        Assert.Equal(expected, named);
+    }
+
     /// <summary>Creates <c>Alpha</c> with the backlog and a story per numbered line (1 to 5), as a git repo on
     /// <c>develop</c> without a remote.</summary>
     private string Setup(string backlog)
@@ -193,7 +236,7 @@ public sealed class BacklogDropTests : IDisposable
         return int.Parse(TempFactoryRoot.Git(folder, "rev-list", "--count", "HEAD"), CultureInfo.InvariantCulture);
     }
 
-    private async Task AssertRefused(string folder, int line, HttpStatusCode expected, string error)
+    private async Task<JsonElement> AssertRefused(string folder, int line, HttpStatusCode expected, string error)
     {
         string head = TempFactoryRoot.Git(folder, "rev-parse", "HEAD");
         byte[] backlog = File.ReadAllBytes(Path.Combine(folder, "backlog.md"));
@@ -207,6 +250,7 @@ public sealed class BacklogDropTests : IDisposable
         Assert.Equal(backlog, File.ReadAllBytes(Path.Combine(folder, "backlog.md")));
         Assert.Equal(story, File.ReadAllBytes(Path.Combine(folder, "backlog", "001-one.md")));
         Assert.Equal("", TempFactoryRoot.Git(folder, "status", "--porcelain"));
+        return answer;
     }
 
     /// <summary>Reads the version from <c>GET /api/backlogs</c>, posts one drop of <paramref name="line"/> with the
