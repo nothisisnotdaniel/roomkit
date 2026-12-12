@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Primitives;
 
@@ -18,8 +19,9 @@ internal sealed record StoryResponse(
 /// <summary><c>GET /api/story?project=&lt;name&gt;&amp;number=&lt;N&gt;</c>: one numbered backlog item's story as a
 /// block tree. Only <c>project</c> (matched exactly against the discovered projects) and <c>number</c> are read;
 /// the file path comes from the backlog line. Every refusal is the same fixed 404, except a project whose backlog is
-/// on GitHub (<see cref="GithubBacklogRows"/>): its items have no story file, so it gets
-/// <see cref="GithubBody"/> (404, <c>reason: "github_backlog"</c>) without reading any file.</summary>
+/// on GitHub (<see cref="GithubBacklogRows"/>): its story comes from the <see cref="GithubBacklogWatcher"/>'s memory
+/// without reading any file or running job.py. An item there without a story gets <see cref="GithubBody"/> (404,
+/// <c>reason: "github_backlog"</c>), and a backlog still loading or failed a 503 with its reason.</summary>
 internal static partial class StoryEndpoint
 {
     public const string Route = "/api/story";
@@ -29,6 +31,9 @@ internal static partial class StoryEndpoint
     /// <summary>The 404 body for a project whose backlog is on GitHub.</summary>
     public const string GithubBody = "{\"error\":\"not found\",\"reason\":\"github_backlog\"}";
 
+    /// <summary>The 503 body for a GitHub project whose first read has not finished.</summary>
+    public const string LoadingBody = "{\"error\":\"unavailable\",\"reason\":\"loading\"}";
+
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
@@ -37,9 +42,10 @@ internal static partial class StoryEndpoint
         {
             context.Response.Headers.CacheControl = "no-store";
             StringValues projectValue = context.Request.Query["project"];
-            if (projectValue.Count == 1 && github.Snapshot().IsGithub(projectValue[0] ?? ""))
+            GithubBacklogs snapshot = github.Snapshot();
+            if (projectValue.Count == 1 && snapshot.IsGithub(projectValue[0] ?? ""))
             {
-                return Results.Content(GithubBody, "application/json", statusCode: StatusCodes.Status404NotFound);
+                return Github(projectValue[0]!, snapshot.State(projectValue[0]!), context.Request.Query["number"]);
             }
 
             StoryResponse? story = await Build(
@@ -51,6 +57,50 @@ internal static partial class StoryEndpoint
 
             return Results.Json(story);
         });
+    }
+
+    /// <summary>The answer for a GitHub project, from its state in memory only.</summary>
+    internal static IResult Github(string project, GithubBacklog state, StringValues numberValue)
+    {
+        if (state.State == GithubReadState.Loading)
+        {
+            return Results.Content(
+                LoadingBody, "application/json", statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (state.State == GithubReadState.Failed)
+        {
+            return Results.Json(
+                new { error = "unavailable", reason = GithubBacklog.FailedReason, message = state.Error },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        string numberText = numberValue.Count == 1 ? numberValue[0] ?? "" : "";
+        if (!Number().IsMatch(numberText) || !BacklogParser.TryParseNumber(numberText, out int number))
+        {
+            return NotFound();
+        }
+
+        List<BacklogEntry> matches = [.. state.Backlog!.All.Where(entry => entry.Number == number)];
+        if (matches.Count != 1)
+        {
+            return NotFound();
+        }
+
+        if (state.Stories.Story(number) is not string text)
+        {
+            return Results.Content(GithubBody, "application/json", statusCode: StatusCodes.Status404NotFound);
+        }
+
+        BacklogEntry entry = matches[0];
+        return Results.Json(new StoryResponse(
+            project, number, entry.Title, StoryMarkdown.Parse(text), text,
+            SafeFileReader.Version(Encoding.UTF8.GetBytes(text)), entry.Category));
+    }
+
+    private static IResult NotFound()
+    {
+        return Results.Content(NotFoundBody, "application/json", statusCode: StatusCodes.Status404NotFound);
     }
 
     /// <summary>The story, read from the project's backlog source folder (<see cref="BacklogSource"/>; for

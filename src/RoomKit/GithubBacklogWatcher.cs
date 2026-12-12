@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace RoomKit;
@@ -37,6 +39,9 @@ public sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, stri
     /// <summary>Whether the last read gave a backlog.</summary>
     public bool IsReady => State == GithubReadState.Ready;
 
+    /// <summary>The items' cleaned story texts from the last ready read (none otherwise).</summary>
+    internal GithubStories Stories { get; init; } = GithubStories.None;
+
     /// <summary><c>null</c> when ready, else <see cref="LoadingReason"/> or <see cref="FailedReason"/>.</summary>
     public string? Reason => State switch
     {
@@ -49,6 +54,41 @@ public sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, stri
     internal string Print()
     {
         return State.ToString() + "\0" + (Version ?? "-") + "\0" + (Error ?? "-");
+    }
+}
+
+/// <summary>The cleaned story texts of a GitHub backlog's items, by number, and a fingerprint over all of them in
+/// Project order (<c>/api/changes</c>' <c>stories</c>).</summary>
+internal sealed class GithubStories
+{
+    /// <summary>No stories (loading, failed, or a backlog whose items have none).</summary>
+    public static readonly GithubStories None = new(new Dictionary<int, string>(), []);
+
+    private readonly IReadOnlyDictionary<int, string> byNumber;
+
+    internal GithubStories(
+        IReadOnlyDictionary<int, string> byNumber, IReadOnlyList<(int Number, string? Story)> ordered)
+    {
+        this.byNumber = byNumber;
+        StringBuilder text = new();
+        foreach ((int number, string? story) in ordered)
+        {
+            text.Append(number.ToString(CultureInfo.InvariantCulture)).Append('\0')
+                .Append(story is null ? "-" : story.Length.ToString(CultureInfo.InvariantCulture) + ":" + story)
+                .Append('\n');
+        }
+
+        Print = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    /// <summary>The lowercase SHA-256 hex over every item's number and story text, in Project order.</summary>
+    public string Print { get; }
+
+    /// <summary>The item's cleaned story, or <c>null</c> when it has none (no <c>story</c> key, or
+    /// <c>null</c>).</summary>
+    public string? Story(int number)
+    {
+        return byNumber.TryGetValue(number, out string? story) ? story : null;
     }
 }
 
@@ -95,11 +135,11 @@ public sealed class GithubBacklogs
 /// <summary>Keeps the backlog of every GitHub project (a <c>projects.json</c> row with <c>"backlog": "github"</c> that
 /// is also a <see cref="ProjectFinder"/> folder) in memory, so requests never run job.py. <see cref="StartAsync"/>
 /// starts a first round without waiting for it; then a timer on the <see cref="TimeProvider"/> starts one every
-/// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project P</c> once for each
-/// project, one at a time, and skips a project whose read is still running; a round asked for while one runs is
-/// skipped. <see cref="Reread"/> (after a successful write) reads one project at once, outside the schedule: while a
-/// read of it runs, the ask waits for that read and then runs once, and asks that wait together share that one read.
-/// A failed read replaces the last backlog with the failure and its cleaned last stderr line.</summary>
+/// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project P --stories</c> once
+/// for each project, one at a time, and skips a project whose read is still running; a round asked for while one
+/// runs is skipped. <see cref="Reread"/> (after a successful write) reads one project at once, outside the schedule:
+/// while a read of it runs, the ask waits for that read and then runs once, and asks that wait together share that
+/// one read. A failed read replaces the last backlog with the failure and its cleaned last stderr line.</summary>
 internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
@@ -108,6 +148,9 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     public const int MaxTitleLength = 300;
 
     public const int MaxJobLength = 120;
+
+    /// <summary>Most UTF-16 characters of an item's story kept from the JSON.</summary>
+    public const int MaxStoryLength = 65537;
 
     private static readonly HashSet<string> Marks = new(StringComparer.Ordinal) { " ", "?", "h", "x" };
 
@@ -328,7 +371,7 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     private async Task<GithubBacklog> ReadOnce(string project)
     {
         JobPyResult result = await JobPy.Run(
-            runner, time, ["backlog", "show", "--project", project], JobPy.ShowTimeout, stopping.Token);
+            runner, time, ["backlog", "show", "--project", project, "--stories"], JobPy.ShowTimeout, stopping.Token);
         string error = JobPy.LastLine(result.Stderr);
         if (result.TimedOut)
         {
@@ -341,8 +384,8 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
                 error, "job.py backlog show exited with code " + result.ExitCode.ToString(CultureInfo.InvariantCulture));
         }
 
-        return Parse(result.Stdout) is (Backlog backlog, string version)
-            ? new GithubBacklog(GithubReadState.Ready, backlog, version, null)
+        return ParseWithStories(result.Stdout) is (Backlog backlog, string version, GithubStories stories)
+            ? new GithubBacklog(GithubReadState.Ready, backlog, version, null) { Stories = stories }
             : Failed(error, "job.py backlog show printed no valid backlog JSON");
     }
 
@@ -354,9 +397,17 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     /// <summary>The backlog and version from <c>backlog show</c> JSON, or <c>null</c> when it does not parse. Items
     /// keep Project order; an item's <c>Line</c> is its row index, where the stop line is the row at index
     /// <c>stop</c>. The version is the SHA-256 of the compact JSON of <c>items</c> and <c>stop</c> only (never
-    /// <c>fetched</c>). Titles and jobs lose their Unicode category C characters and are capped; a category that is
-    /// not a known name is dropped.</summary>
+    /// <c>fetched</c>) and without each item's <c>story</c>. Titles and jobs lose their Unicode category C characters
+    /// and are capped; a category that is not a known name is dropped.</summary>
     public static (Backlog Backlog, string Version)? Parse(string json)
+    {
+        return ParseWithStories(json) is (Backlog backlog, string version, _) ? (backlog, version) : null;
+    }
+
+    /// <summary><see cref="Parse"/> plus the items' stories: each <c>story</c> loses its Unicode category C
+    /// characters except <c>\n</c> and tab and is capped at <see cref="MaxStoryLength"/>; a <c>story</c> that is
+    /// neither a string nor <c>null</c> makes the JSON invalid.</summary>
+    internal static (Backlog Backlog, string Version, GithubStories Stories)? ParseWithStories(string json)
     {
         try
         {
@@ -386,13 +437,22 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
             List<BacklogEntry> approval = [];
             List<BacklogEntry> user = [];
             List<BacklogEntry> done = [];
+            Dictionary<int, string> stories = [];
+            List<(int Number, string? Story)> ordered = [];
             int index = 0;
             foreach (JsonElement item in items.EnumerateArray())
             {
                 BacklogEntry? entry = Entry(item);
-                if (entry is null)
+                if (entry is null || !Optional(item, "story", out string? rawStory))
                 {
                     return null;
+                }
+
+                string? story = rawStory is null ? null : CleanStory(rawStory);
+                ordered.Add((entry.Number!.Value, story));
+                if (story is not null)
+                {
+                    stories[entry.Number.Value] = story;
                 }
 
                 int row = stop is int at && index >= at ? index + 1 : index;
@@ -406,7 +466,8 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
                 index += 1;
             }
 
-            return (new Backlog(open, approval, user, done) { StopLine = stop }, Version(items, stopElement: stop));
+            return (new Backlog(open, approval, user, done) { StopLine = stop }, Version(items, stopElement: stop),
+                new GithubStories(stories, ordered));
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
         {
@@ -469,6 +530,40 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
         return true;
     }
 
+    /// <summary>The story without Unicode category C characters except <c>\n</c> and tab, cut to at most
+    /// <see cref="MaxStoryLength"/> UTF-16 characters without splitting a surrogate pair.</summary>
+    internal static string CleanStory(string value)
+    {
+        StringBuilder text = new(Math.Min(value.Length, MaxStoryLength));
+        for (int index = 0; index < value.Length; index++)
+        {
+            if (!Rune.TryGetRuneAt(value, index, out Rune rune))
+            {
+                // A lone surrogate: category C.
+                continue;
+            }
+
+            if (rune.Utf16SequenceLength == 2)
+            {
+                index++;
+            }
+
+            if (rune.Value != '\n' && rune.Value != '\t' && ClaimWatcher.IsOther(Rune.GetUnicodeCategory(rune)))
+            {
+                continue;
+            }
+
+            if (text.Length + rune.Utf16SequenceLength > MaxStoryLength)
+            {
+                break;
+            }
+
+            text.Append(rune.ToString());
+        }
+
+        return text.ToString();
+    }
+
     private static string Version(JsonElement items, int? stopElement)
     {
         using MemoryStream buffer = new();
@@ -476,7 +571,22 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
         {
             writer.WriteStartObject();
             writer.WritePropertyName("items");
-            items.WriteTo(writer);
+            writer.WriteStartArray();
+            foreach (JsonElement item in items.EnumerateArray())
+            {
+                writer.WriteStartObject();
+                foreach (JsonProperty property in item.EnumerateObject())
+                {
+                    if (!string.Equals(property.Name, "story", StringComparison.Ordinal))
+                    {
+                        property.WriteTo(writer);
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
             if (stopElement is int stop)
             {
                 writer.WriteNumber("stop", stop);

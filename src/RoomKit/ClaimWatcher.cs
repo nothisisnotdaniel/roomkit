@@ -357,7 +357,7 @@ public sealed partial class ClaimWatcher : IHostedService, IDisposable
         return ItemPattern().IsMatch(rest) ? int.Parse(rest, NumberStyles.None, CultureInfo.InvariantCulture) : null;
     }
 
-    private static bool IsOther(UnicodeCategory category)
+    internal static bool IsOther(UnicodeCategory category)
     {
         return category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.Surrogate
             or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
