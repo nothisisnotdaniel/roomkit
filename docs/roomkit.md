@@ -129,6 +129,8 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     numbers come from the watcher's backlog, and the request's `version` must match it (else `409 changed`,
     nothing run). The write lock covers the check and the calls; the re-read after a successful call runs at
     once outside the 30 s schedule, and re-reads asked for while a read runs wait for it and share one read.
+    Because the lock ends before the re-read, a second write waiting on it can pass the version check against
+    the version before the first write; job.py's own check (exit 6 or 11, `409 changed`) guards that case.
   - Write answers: exit 0 is `200` with `committed` and `pushed` true and the re-read's `version` (`""` with
     `warning: "github_failed"` when the re-read failed); exit 1 `409 refused`; exit 6 or 11 `409 changed`; any
     other exit or the `WriteTimeout` of 120 s `502 github_failed`. Each has a `message` (the cleaned last stderr

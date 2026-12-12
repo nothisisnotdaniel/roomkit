@@ -90,7 +90,8 @@ internal static class JobPy
 
 /// <summary>The real runner: starts the interpreter from <see cref="JobPy.ConfigKey"/> with job.py's path and the
 /// argument list (no shell), in the factory root, with stdin closed. Each output stream is read up to
-/// <see cref="MaxOutputChars"/> characters (the rest is drained and dropped, which makes the stdout invalid JSON). On
+/// <see cref="MaxOutputChars"/> characters (the rest is drained and dropped, which makes the stdout invalid JSON). The
+/// timeout covers the run and the reads of its output (a child that keeps the pipes open after job.py exits); on
 /// cancellation the process tree is killed.</summary>
 internal sealed class ProcessJobPyRunner : IJobPyRunner
 {
@@ -144,14 +145,16 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
         try
         {
             await process.WaitForExitAsync(cancellation);
+
+            // A child job.py left behind can hold the pipes open after it exits: the reads share the bound.
+            return new JobPyResult(
+                process.ExitCode, await output.WaitAsync(cancellation), await error.WaitAsync(cancellation));
         }
         catch (OperationCanceledException)
         {
             Kill(process);
             return JobPyResult.Timeout;
         }
-
-        return new JobPyResult(process.ExitCode, await output, await error);
     }
 
     private static async Task<string> ReadCapped(StreamReader reader)

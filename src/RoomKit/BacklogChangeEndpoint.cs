@@ -1016,7 +1016,7 @@ internal static class GithubChange
         if (!Writes.Contains(request.Action))
         {
             return Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.GithubBacklog,
-                "This backlog is on GitHub; change it with job.py.");
+                "This backlog is on GitHub and can't be changed here yet.");
         }
 
         IResult? failure = null;
