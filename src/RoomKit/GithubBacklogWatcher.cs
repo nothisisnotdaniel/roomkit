@@ -66,6 +66,8 @@ internal sealed class GithubStories
 
     private readonly IReadOnlyDictionary<int, string> byNumber;
 
+    private readonly ConcurrentDictionary<int, IReadOnlyList<StoryBlock>> blocks = new();
+
     internal GithubStories(
         IReadOnlyDictionary<int, string> byNumber, IReadOnlyList<(int Number, string? Story)> ordered)
     {
@@ -89,6 +91,13 @@ internal sealed class GithubStories
     public string? Story(int number)
     {
         return byNumber.TryGetValue(number, out string? story) ? story : null;
+    }
+
+    /// <summary>The block tree of the item's story, parsed once per read and then kept, so repeated requests do
+    /// not parse the same text again. Only call it for a number <see cref="Story"/> gives a text for.</summary>
+    public IReadOnlyList<StoryBlock> Blocks(int number)
+    {
+        return blocks.GetOrAdd(number, key => StoryMarkdown.Parse(byNumber[key]));
     }
 }
 

@@ -81,6 +81,7 @@ internal static partial class StoryEndpoint
             return NotFound();
         }
 
+        // A ready state always carries its backlog.
         List<BacklogEntry> matches = [.. state.Backlog!.All.Where(entry => entry.Number == number)];
         if (matches.Count != 1)
         {
@@ -94,7 +95,7 @@ internal static partial class StoryEndpoint
 
         BacklogEntry entry = matches[0];
         return Results.Json(new StoryResponse(
-            project, number, entry.Title, StoryMarkdown.Parse(text), text,
+            project, number, entry.Title, state.Stories.Blocks(number), text,
             SafeFileReader.Version(Encoding.UTF8.GetBytes(text)), entry.Category));
     }
 
