@@ -160,6 +160,8 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     no process starts. Register it there and nowhere later: a later registration would win instead. Its `Run`
     gets the argument list and a token that is cancelled at the timeout or when the host stops, and returns a
     `JobPyResult` (`ExitCode`, `Stdout`, `Stderr`, `TimedOut`; `JobPyResult.Timeout` for a run that timed out).
+    The arguments can hold backlog text (item numbers, project names), so a runner is trusted app code like any
+    other service the app registers; it should not log or send them elsewhere.
 
 The module needs `CaptureNote` (one line; missing or multi-line throws `ArgumentException`).
 
