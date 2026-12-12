@@ -67,3 +67,5 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
 - Spec and build: before naming or relying on a file, doc section or symbol, confirm it exists on develop. In a spec, say "add" when it doesn't; in a build, create it or note the gap in build.md.
 - Re-wrap any doc, comment or Markdown paragraph you edit to the file's existing wrap width before committing.
 - Don't check a path, tag or file and then use it by name later: open it once and check the open handle, or re-check right before use.
+- Notices a user reads in the web view name no tools, commands or file syntax (job.py, (after:)); say what happened and what to do next.
+- Bound every wait on a process or host-supplied code with a timeout, including reading its output after it exits.

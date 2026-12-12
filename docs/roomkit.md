@@ -102,6 +102,44 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
 - The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
+- GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has
+  `"backlog": "github"` (exactly; never the `factory` row) reads its backlog through
+  `<FactoryRoot>/factory/tools/job.py backlog show --project P`, run with an argument list (no shell) in the
+  factory root by the interpreter in config key `FACTORY_PYTHON` (default `python3`, `python` on Windows). A
+  missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file backlogs (and
+  the factory's own) keep the file paths; job.py is never run for them. job.py runs with RoomKit's whole
+  environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment are trusted operator
+  input, like the factory root itself.
+  - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
+    timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
+    memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
+    `/api/changes` (`ChangeFingerprint.Build` through the `ClaimWatcher`'s `Github`) never read the project's
+    `backlog.md` or `backlog/`.
+  - Row mapping: an item's `line` is its row index in Project order, and the stop line is a row at index `stop`
+    (items at or after it move one down); `stopLine` = `stop`. `category` comes from the JSON, titles and jobs
+    are cleaned of control characters and capped, items have no story. `version` is the SHA-256 of the compact
+    `{"items":…,"stop":…}` (never `fetched`).
+  - A read that exits non-zero, times out or prints JSON that does not parse makes the entry `readable: false`,
+    `reason: "github_failed"`, with empty groups and `error` = job.py's last stderr line (control characters
+    dropped, GitHub tokens and URL credentials masked as `***`, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
+    inbox, search and the counts list such a project as unreadable. `/api/changes` changes for the project
+    exactly when its version, failure state or error does.
+  - Writes: `top` runs `backlog move --project P N --top`; `place` before item M `--before M`; after item M
+    `--before <next item row>` or `--bottom`; after the stop line `--before <first item after it>` or
+    `--bottom`; before the stop line that move, then `backlog stop --project P --after N`. `stop_add` on N runs
+    `backlog stop --after N`, `stop_move` `--before N` or `--after N`, `stop_remove` `unstop --project P`. The
+    numbers come from the watcher's backlog, and the request's `version` must match it (else `409 changed`,
+    nothing run). The write lock covers the check and the calls; the re-read after a successful call runs at
+    once outside the 30 s schedule, and re-reads asked for while a read runs wait for it and share one read.
+    Because the lock ends before the re-read, a second write waiting on it can pass the version check against
+    the version before the first write; job.py's own check (exit 6 or 11, `409 changed`) guards that case.
+  - Write answers: exit 0 is `200` with `committed` and `pushed` true and the re-read's `version` (`""` with
+    `warning: "github_failed"` when the re-read failed); exit 1 `409 refused`; exit 6 or 11 `409 changed`; any
+    other exit or the `WriteTimeout` of 120 s `502 github_failed`. Each has a `message` (the cleaned last stderr
+    line or a fixed text), which `edit.js` shows after its fixed text. When the `stop` of a two-call `place`
+    fails, its exit sets the answer and the re-read still runs.
+  - `approve`, `done`, `drop`, `add`, `capture`, `title`, `story`, `note` and `category` are `409
+    github_backlog` and run nothing; `/api/story` is `404` with `reason: "github_backlog"`.
 
 The module needs `CaptureNote` (one line; missing or multi-line throws `ArgumentException`).
 

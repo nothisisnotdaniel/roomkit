@@ -67,6 +67,11 @@ public sealed partial class ClaimWatcher : IHostedService, IDisposable
         this.logger = logger;
     }
 
+    /// <summary>The factory module's GitHub backlog watcher, so <see cref="ChangeFingerprint.Build"/> covers the GitHub
+    /// backlogs from the same argument the apps already pass; <c>null</c> outside the module. It changes nothing
+    /// here.</summary>
+    internal GithubBacklogWatcher? Github { get; init; }
+
     /// <summary>The claim state of a project (<c>factory</c> for the factory root); <see cref="ClaimState.None"/> before
     /// its first read. Claims last read more than <see cref="MaxAge"/> ago come back empty, with no checked
     /// time.</summary>
@@ -295,6 +300,13 @@ public sealed partial class ClaimWatcher : IHostedService, IDisposable
     /// unassigned), trimmed and capped at <see cref="MaxValueLength"/> code points.</summary>
     public static string Clean(string value)
     {
+        return Clean(value, MaxValueLength);
+    }
+
+    /// <summary>The value without Unicode category C characters, trimmed and capped at <paramref name="max"/> code
+    /// points.</summary>
+    public static string Clean(string value, int max)
+    {
         StringBuilder text = new();
         for (int index = 0; index < value.Length; index++)
         {
@@ -320,7 +332,7 @@ public sealed partial class ClaimWatcher : IHostedService, IDisposable
         int count = 0;
         foreach (Rune rune in trimmed.EnumerateRunes())
         {
-            if (count == MaxValueLength)
+            if (count == max)
             {
                 break;
             }

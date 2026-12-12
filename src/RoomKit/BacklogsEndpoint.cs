@@ -8,8 +8,12 @@ public sealed record FactoryRoot(string Path);
 /// <c>Blocked</c> come from <see cref="BacklogPlan"/> (<c>null</c>, <c>false</c> and empty when unreadable).
 /// <c>StopLine</c> is the 0-based index of the first exact stop line (<c>null</c> without one or when unreadable).
 /// <c>Pending</c> is true when the backlog is read from the <see cref="BacklogWorktree"/> (<see cref="BacklogSource"/>).
-/// <c>Reason</c> is set only on the <c>factory</c> entry when its develop worktree can't be used
-/// (<see cref="FactoryBacklog.NoWorktree"/>, <see cref="FactoryBacklog.NotDevelop"/>; left out otherwise).
+/// <c>Reason</c> is set on the <c>factory</c> entry when its develop worktree can't be used
+/// (<see cref="FactoryBacklog.NoWorktree"/>, <see cref="FactoryBacklog.NotDevelop"/>) and on an unreadable GitHub
+/// backlog (<c>loading</c> before the first <c>job.py backlog show</c> finished, <c>github_failed</c> after a failed
+/// one); left out otherwise. <c>Error</c> is the failed read's cleaned last stderr line (left out when null).
+/// A GitHub backlog's <c>Version</c> is the SHA-256 of the JSON's <c>items</c> and <c>stop</c>, each entry's
+/// <c>Line</c> its row index in Project order (the stop line is the row <c>StopLine</c>).
 /// <c>Claims</c>, <c>ClaimsChecked</c> and <c>ClaimsStale</c> come from the <see cref="ClaimWatcher"/>'s memory.</summary>
 public sealed record ProjectBacklog(
     string Name,
@@ -32,6 +36,11 @@ public sealed record ProjectBacklog(
     /// first: only items with a numbered line, never one of this factory root's own jobs.</summary>
     public IReadOnlyList<ItemClaim> Claims { get; init; } = [];
 
+    /// <summary>A failed GitHub read's cleaned last stderr line (at most 300 characters), or <c>null</c>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+
     /// <summary>The UTC time of the last successful claim read, or <c>null</c>.</summary>
     public DateTimeOffset? ClaimsChecked { get; init; }
 
@@ -43,7 +52,9 @@ public sealed record ProjectBacklog(
 public sealed record BacklogsResponse(IReadOnlyList<ProjectBacklog> Projects);
 
 /// <summary><c>GET /api/backlogs</c>: every project's backlog, grouped by mark, then the factory's own
-/// (<see cref="FactoryBacklog"/>) as <c>factory</c>. Read-only, no route parameters.</summary>
+/// (<see cref="FactoryBacklog"/>) as <c>factory</c>. A GitHub backlog comes from the
+/// <see cref="GithubBacklogWatcher"/>'s memory, never from its files or job.py. Read-only, no route
+/// parameters.</summary>
 public static class BacklogsEndpoint
 {
     public const string Route = "/api/backlogs";
@@ -51,12 +62,17 @@ public static class BacklogsEndpoint
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
-            FactoryRoot root, BacklogWorktree worktree, FactoryBacklog factory, ClaimWatcher claims, HttpContext context) =>
+            FactoryRoot root, BacklogWorktree worktree, FactoryBacklog factory, ClaimWatcher claims,
+            GithubBacklogWatcher github, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
+            GithubBacklogs githubBacklogs = github.Snapshot();
             BacklogsResponse response = Build(
-                projects, await BacklogSource.ForAll(projects, worktree), await BacklogSource.ForFactory(factory, worktree));
+                projects,
+                await BacklogSource.ForAll(projects, worktree, githubBacklogs),
+                await BacklogSource.ForFactory(factory, worktree),
+                githubBacklogs);
             return Results.Json(WithClaims(response, claims, root));
         });
     }
@@ -99,57 +115,82 @@ public static class BacklogsEndpoint
     public static BacklogsResponse Build(
         IReadOnlyList<ProjectFolder> projectList, IReadOnlyList<ProjectFolder> sources, FactorySource? factory)
     {
-        List<(ProjectFolder Project, BacklogFile? File, bool Pending, string? Reason)> read = [];
+        return Build(projectList, sources, factory, null);
+    }
+
+    /// <summary>Like <see cref="Build(IReadOnlyList{ProjectFolder}, IReadOnlyList{ProjectFolder}, FactorySource?)"/>;
+    /// a project that is a GitHub row of <paramref name="github"/> comes from its memory instead of its files: its
+    /// backlog and version when ready, else unreadable with its reason and error. Its categories come from the
+    /// JSON.</summary>
+    internal static BacklogsResponse Build(
+        IReadOnlyList<ProjectFolder> projectList,
+        IReadOnlyList<ProjectFolder> sources,
+        FactorySource? factory,
+        GithubBacklogs? github)
+    {
+        github ??= GithubBacklogs.None;
+        List<(ProjectFolder Project, BacklogFile? File, bool Pending, string? Reason, GithubBacklog? Github)> read = [];
         for (int index = 0; index < sources.Count; index++)
         {
-            read.Add((sources[index], BacklogReader.ReadFile(sources[index]),
-                BacklogSource.IsPending(projectList[index], sources[index]), null));
+            ProjectFolder source = sources[index];
+            if (github.IsGithub(source.Name))
+            {
+                GithubBacklog state = github.State(source.Name);
+                read.Add((source, github.Read(source), false, state.Reason, state));
+                continue;
+            }
+
+            read.Add((source, BacklogReader.ReadFile(source), BacklogSource.IsPending(projectList[index], source), null, null));
         }
 
         if (factory is not null)
         {
             read.Add(factory.Source is null
-                ? (new ProjectFolder(FactoryBacklog.Name, ""), null, false, factory.Reason)
-                : (factory.Source, BacklogReader.ReadFile(factory.Source), factory.Pending, null));
+                ? (new ProjectFolder(FactoryBacklog.Name, ""), null, false, factory.Reason, null)
+                : (factory.Source, BacklogReader.ReadFile(factory.Source), factory.Pending, null, null));
         }
 
         BacklogWaiting waiting = BacklogWaiting.From(read.Select(item => (item.Project.Name, item.File?.Backlog)));
 
         List<ProjectBacklog> projects = [];
-        foreach ((ProjectFolder project, BacklogFile? file, bool pending, string? reason) in read)
+        foreach ((ProjectFolder project, BacklogFile? file, bool pending, string? reason, GithubBacklog? state) in read)
         {
             Backlog groups = file?.Backlog ?? Backlog.Empty;
             ProjectPlan plan = BacklogPlan.For(file?.Backlog, project.Name, waiting);
+            bool fromJson = state is not null;
             projects.Add(new ProjectBacklog(
                 project.Name,
                 file is not null,
-                WithWaiting(groups.Open, project, waiting),
-                WithWaiting(groups.Approval, project, waiting),
-                WithWaiting(groups.User, project, waiting),
-                WithWaiting(groups.Done, project, waiting),
+                WithWaiting(groups.Open, project, waiting, fromJson),
+                WithWaiting(groups.Approval, project, waiting, fromJson),
+                WithWaiting(groups.User, project, waiting, fromJson),
+                WithWaiting(groups.Done, project, waiting, fromJson),
                 file?.Version,
                 plan.Next,
                 plan.Stopped,
                 plan.Blocked,
                 pending,
                 file?.Backlog.StopLine,
-                reason));
+                reason)
+            {
+                Error = state?.Error,
+            });
         }
 
         return new BacklogsResponse(projects);
     }
 
     /// <summary>Marks an entry waiting when any of its dependencies is not met (<see cref="BacklogWaiting"/>), and
-    /// fills in its category from its story, read once through <see cref="StoryReader"/> from the source
-    /// folder.</summary>
+    /// fills in its category from its story, read once through <see cref="StoryReader"/> from the source folder (a
+    /// GitHub entry, <paramref name="fromJson"/>, keeps the category of its JSON).</summary>
     private static List<BacklogEntry> WithWaiting(
-        IReadOnlyList<BacklogEntry> entries, ProjectFolder project, BacklogWaiting waiting)
+        IReadOnlyList<BacklogEntry> entries, ProjectFolder project, BacklogWaiting waiting, bool fromJson)
     {
         return entries
             .Select(entry => entry with
             {
                 Waiting = waiting.IsWaiting(entry, project.Name),
-                Category = CategoryOf(project, entry),
+                Category = fromJson ? entry.Category : CategoryOf(project, entry),
             })
             .ToList();
     }

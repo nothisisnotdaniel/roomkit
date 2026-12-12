@@ -4,11 +4,14 @@ namespace RoomKit;
 /// (<see cref="IJobFormat.BlockedStages"/>, kind <c>needs-human</c>; <c>merge-conflict</c> when its note starts with
 /// "merge conflict"), <c>ci.status</c> becoming <c>failure</c>, a job moving into the done stage (sent only with
 /// <c>notifyDone</c>) and new <c>[?]</c> lines in a project. The first call only records a baseline. A job or backlog
-/// that can't be read keeps its last known state, and <c>[?]</c> lines once seen stay seen, so no event is reported
+/// that can't be read (a GitHub backlog that is loading or failed, from the <see cref="GithubBacklogWatcher"/>'s memory)
+/// keeps its last known state, and <c>[?]</c> lines once seen stay seen, so no event is reported
 /// twice. Jobs are read only through <see cref="RoomContext.Jobs"/>.</summary>
 internal sealed class FactoryPushSource : IPushSource
 {
     private readonly string factoryRoot;
+
+    private readonly GithubBacklogWatcher? github;
 
     private readonly Dictionary<string, JobState> jobs = new(StringComparer.Ordinal);
 
@@ -16,9 +19,10 @@ internal sealed class FactoryPushSource : IPushSource
 
     private bool baseline;
 
-    public FactoryPushSource(FactoryRoot root)
+    public FactoryPushSource(FactoryRoot root, GithubBacklogWatcher? github = null)
     {
         factoryRoot = root.Path;
+        this.github = github;
     }
 
     /// <summary>Stages a payload may name (the format's <see cref="IJobFormat.Stages"/>); any other value from a file
@@ -69,9 +73,10 @@ internal sealed class FactoryPushSource : IPushSource
             }
         }
 
+        GithubBacklogs githubBacklogs = github?.Snapshot() ?? GithubBacklogs.None;
         foreach (ProjectFolder project in ProjectFinder.Find(factoryRoot))
         {
-            Backlog? backlog = BacklogReader.Read(project);
+            Backlog? backlog = githubBacklogs.Read(project)?.Backlog;
             if (backlog is null)
             {
                 continue;

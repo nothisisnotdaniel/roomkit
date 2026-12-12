@@ -2,8 +2,10 @@
 
 // Backlog editing: per-project edit mode (approve, drop a [?] or [ ] line, move by drag or arrow keys, to top, edit
 // title, add, the auto stop line), the story editor, Add note, the story's Category select and Done of a [h] story.
-// Every change is one POST to /api/backlog/change through authFetch with the version the view loaded. Only fixed
-// texts are shown; server text never is. Uses element() and the views' reload functions from app.js at call time.
+// Every change is one POST to /api/backlog/change through authFetch with the version the view loaded. The notices
+// are fixed texts; the only server text shown is a refusal's message string (job.py's cleaned last stderr line for a
+// GitHub backlog), capped and set through textContent. Uses element() and the views' reload functions from app.js at
+// call time.
 
 const EditTexts = {
   edit: "Edit",
@@ -57,10 +59,24 @@ const ChangeErrors = {
   no_worktree: "The factory's develop worktree is missing. Nothing was changed.",
   stop_line: "This backlog has more than one stop line, or one with other text. Fix backlog.md first.",
   waited_on: "Another item waits for this one (after:). Change or drop that item first. Nothing was changed.",
+  refused: "The change was refused. Nothing was changed.",
+  github_failed: "The GitHub backlog could not be changed or read. Reload to see whether the change was saved.",
+  github_backlog: "This backlog is on GitHub and can't be changed here yet. Nothing was changed.",
+  githubReadFailed: "Saved on GitHub, but the backlog could not be read again. Reload it.",
   unreachable: "Can't reach the server. Reload to see whether the change was saved.",
   notEditable: "This story can't be edited.",
   failed: "The change failed. Reload to see whether it was saved.",
 };
+
+// Most characters of a server message shown after the fixed text.
+const MaxChangeMessage = 300;
+
+// The fixed text for a refusal, followed by its message when data.message is a non-empty string (cut to
+// MaxChangeMessage characters).
+function withMessage(text, data) {
+  const message = data && typeof data.message === "string" ? data.message.trim().slice(0, MaxChangeMessage) : "";
+  return message.length > 0 ? text + " " + message : text;
+}
 
 // The waited_on notice that names the waiting items: fixed text plus the numbers of data.waiting that are positive
 // integers (anything else is ignored). Without one it is the fixed waited_on text.
@@ -142,6 +158,8 @@ async function sendChange(body) {
   if (response.ok && data && data.committed === true) {
     if (data.warning === "push_failed") {
       showEditNotice(ChangeErrors.push_failed, true);
+    } else if (data.warning === "github_failed") {
+      showEditNotice(ChangeErrors.githubReadFailed, true);
     } else {
       showEditNotice(data.pushed === true ? EditTexts.savedPushed : EditTexts.saved, false);
     }
@@ -154,8 +172,8 @@ async function sendChange(body) {
     showEditNotice(waitedOnText(data), true);
     return false;
   }
-  showEditNotice(Object.prototype.hasOwnProperty.call(ChangeErrors, code) ? ChangeErrors[code] : ChangeErrors.failed,
-    true);
+  showEditNotice(withMessage(
+    Object.prototype.hasOwnProperty.call(ChangeErrors, code) ? ChangeErrors[code] : ChangeErrors.failed, data), true);
   return false;
 }
 

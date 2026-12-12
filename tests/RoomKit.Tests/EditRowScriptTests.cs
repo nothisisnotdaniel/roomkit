@@ -7,7 +7,8 @@ namespace RoomKit.Tests;
 /// <summary>The edit row of a backlog line in <c>edit.js</c> (<c>editRow</c>): which buttons a <c>[?]</c>, <c>[ ]</c>,
 /// <c>[h]</c> and <c>[x]</c> line gets, the confirm text of Drop, the request it sends and the notice of a
 /// <c>409 waited_on</c> answer (AC-8, AC-9), which names the waiting items when the answer has valid numbers (job 588
-/// AC-4 to AC-6). Runs <c>Shared/EditRowHarness.js</c> with <c>node</c>: it loads the real <c>edit.js</c> into a
+/// AC-4 to AC-6), and a GitHub backlog refusal's notice: the fixed text and the answer's <c>message</c> (job 620
+/// AC-6). Runs <c>Shared/EditRowHarness.js</c> with <c>node</c>: it loads the real <c>edit.js</c> into a
 /// <c>node:vm</c> context with stub globals, a scripted <c>confirm</c> and a faked <c>authFetch</c>, and waits on the
 /// promise each click starts, never on a timer. The harness is copied into this test's own temp folder (deleted on
 /// dispose) and node must exit within <see cref="NodeExitTimeout"/>.</summary>
@@ -107,6 +108,33 @@ public sealed class EditRowScriptTests : IDisposable
         Assert.Equal(
             root.GetProperty("texts").GetProperty("waitedOn").GetString(),
             root.GetProperty(name).GetProperty("notice").GetString());
+    }
+
+    [Theory]
+    [InlineData("refusedMessage", "refused", " error: item #7 is claimed")]
+    [InlineData("githubBacklogNoMessage", "githubBacklog", "")]
+    [InlineData("unknownMessage", "failed", " boom")]
+    [InlineData("messageNotString", "refused", "")]
+    public void GithubRefusal_ShowsTheFixedTextAndTheMessage(string name, string code, string message)
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+
+        Assert.Equal(
+            root.GetProperty("texts").GetProperty(code).GetString() + message,
+            root.GetProperty(name).GetProperty("notice").GetString());
+        Assert.True(root.GetProperty("refusedMessageError").GetBoolean());
+    }
+
+    [Fact]
+    public void GithubRefusal_MessageIsCappedAt300()
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+
+        Assert.Equal(
+            root.GetProperty("texts").GetProperty("githubFailed").GetString() + " " + new string('x', 300),
+            root.GetProperty("githubFailedMessage").GetProperty("notice").GetString());
     }
 
     public void Dispose()

@@ -50,6 +50,14 @@ internal sealed class TempFactoryRoot : IDisposable
         return folder;
     }
 
+    /// <summary>Writes <c>factory/projects.json</c> (the folder is created when missing).</summary>
+    public void WriteProjectsJson(string json)
+    {
+        string folder = System.IO.Path.Combine(Path, "factory");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(System.IO.Path.Combine(folder, "projects.json"), json);
+    }
+
     /// <summary>Writes a story file into the project folder's <c>backlog</c> folder (created when missing) and
     /// returns its path.</summary>
     public static string AddStory(string projectFolder, string fileName, string content)

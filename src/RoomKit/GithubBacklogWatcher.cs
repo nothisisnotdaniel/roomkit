@@ -1,0 +1,508 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+
+namespace RoomKit;
+
+/// <summary>Where the last <c>backlog show</c> of a GitHub project stands.</summary>
+internal enum GithubReadState
+{
+    /// <summary>No read has finished yet.</summary>
+    Loading,
+
+    /// <summary>The last read gave a backlog.</summary>
+    Ready,
+
+    /// <summary>The last read failed (non-zero exit, timeout or JSON that does not parse).</summary>
+    Failed,
+}
+
+/// <summary>What the <see cref="GithubBacklogWatcher"/> knows about one GitHub backlog: the parsed <c>Backlog</c> and
+/// its <c>Version</c> when <c>Ready</c>, the cleaned <c>Error</c> when <c>Failed</c>.</summary>
+internal sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, string? Version, string? Error)
+{
+    /// <summary>The <c>reason</c> of an unreadable entry before the first read.</summary>
+    public const string LoadingReason = "loading";
+
+    /// <summary>The <c>reason</c> of an unreadable entry after a failed read.</summary>
+    public const string FailedReason = "github_failed";
+
+    public static readonly GithubBacklog Loading = new(GithubReadState.Loading, null, null, null);
+
+    public bool IsReady => State == GithubReadState.Ready;
+
+    /// <summary><c>null</c> when ready, else <see cref="LoadingReason"/> or <see cref="FailedReason"/>.</summary>
+    public string? Reason => State switch
+    {
+        GithubReadState.Loading => LoadingReason,
+        GithubReadState.Failed => FailedReason,
+        _ => null,
+    };
+
+    /// <summary>The text <c>/api/changes</c> hashes: the state, the version and the error, nothing else.</summary>
+    public string Print()
+    {
+        return State.ToString() + "\0" + (Version ?? "-") + "\0" + (Error ?? "-");
+    }
+}
+
+/// <summary>One request's view of the GitHub backlogs: which projects are GitHub rows (read from
+/// <c>projects.json</c> once) and each one's state from the watcher's memory at that moment. A project that is no
+/// GitHub row reads its <c>backlog.md</c> as before.</summary>
+internal sealed class GithubBacklogs
+{
+    /// <summary>No GitHub backlogs: every project is a file backlog.</summary>
+    public static readonly GithubBacklogs None = new(new Dictionary<string, GithubBacklog>(StringComparer.Ordinal));
+
+    private readonly IReadOnlyDictionary<string, GithubBacklog> states;
+
+    public GithubBacklogs(IReadOnlyDictionary<string, GithubBacklog> states)
+    {
+        this.states = states;
+    }
+
+    public bool IsGithub(string project)
+    {
+        return states.ContainsKey(project);
+    }
+
+    /// <summary>The project's state; <see cref="GithubBacklog.Loading"/> for a project that is no GitHub row.</summary>
+    public GithubBacklog State(string project)
+    {
+        return states.TryGetValue(project, out GithubBacklog? state) ? state : GithubBacklog.Loading;
+    }
+
+    /// <summary>The project's backlog: for a GitHub project from memory (<c>null</c> unless ready; no bytes), else
+    /// <see cref="BacklogReader.ReadFile"/> of <paramref name="source"/>.</summary>
+    public BacklogFile? Read(ProjectFolder source)
+    {
+        if (!states.TryGetValue(source.Name, out GithubBacklog? state))
+        {
+            return BacklogReader.ReadFile(source);
+        }
+
+        return state.IsReady ? new BacklogFile(state.Backlog!, [], state.Version!) : null;
+    }
+}
+
+/// <summary>Keeps the backlog of every GitHub project (a <c>projects.json</c> row with <c>"backlog": "github"</c> that
+/// is also a <see cref="ProjectFinder"/> folder) in memory, so requests never run job.py. <see cref="StartAsync"/>
+/// starts a first round without waiting for it; then a timer on the <see cref="TimeProvider"/> starts one every
+/// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project P</c> once for each
+/// project, one at a time, and skips a project whose read is still running; a round asked for while one runs is
+/// skipped. <see cref="Reread"/> (after a successful write) reads one project at once, outside the schedule: while a
+/// read of it runs, the ask waits for that read and then runs once, and asks that wait together share that one read.
+/// A failed read replaces the last backlog with the failure and its cleaned last stderr line.</summary>
+internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
+
+    /// <summary>Most characters of an item's title and job taken from the JSON.</summary>
+    public const int MaxTitleLength = 300;
+
+    public const int MaxJobLength = 120;
+
+    private static readonly HashSet<string> Marks = new(StringComparer.Ordinal) { " ", "?", "h", "x" };
+
+    private readonly FactoryRoot root;
+
+    private readonly IJobPyRunner runner;
+
+    private readonly TimeProvider time;
+
+    private readonly ILogger<GithubBacklogWatcher> logger;
+
+    private readonly ConcurrentDictionary<string, Slot> slots = new(StringComparer.Ordinal);
+
+    private readonly CancellationTokenSource stopping = new();
+
+    private readonly SemaphoreSlim rounds = new(1, 1);
+
+    private ITimer? timer;
+
+    private int disposed;
+
+    public GithubBacklogWatcher(
+        FactoryRoot root, IJobPyRunner runner, TimeProvider time, ILogger<GithubBacklogWatcher> logger)
+    {
+        this.root = root;
+        this.runner = runner;
+        this.time = time;
+        this.logger = logger;
+    }
+
+    /// <summary>The first round, started by <see cref="StartAsync"/>.</summary>
+    internal Task FirstRound { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The round the timer started last (a finished task before the first tick).</summary>
+    internal Task LastRound { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The GitHub rows of <c>projects.json</c> with each one's state, read now.</summary>
+    public GithubBacklogs Snapshot()
+    {
+        Dictionary<string, GithubBacklog> states = new(StringComparer.Ordinal);
+        foreach (string name in GithubBacklogRows.Read(root.Path))
+        {
+            states[name] = State(name);
+        }
+
+        return new GithubBacklogs(states);
+    }
+
+    /// <summary>The project's last read, or <see cref="GithubBacklog.Loading"/> before one finished.</summary>
+    public GithubBacklog State(string project)
+    {
+        return slots.TryGetValue(project, out Slot? slot) ? slot.State : GithubBacklog.Loading;
+    }
+
+    /// <summary>How many re-reads of the project wait for its running read (a test seam).</summary>
+    internal int WaitingAsks(string project)
+    {
+        return slots.TryGetValue(project, out Slot? slot) ? Volatile.Read(ref slot.Asks) : 0;
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        FirstRound = Task.Run(Round, CancellationToken.None);
+        timer = time.CreateTimer(_ => LastRound = Round(), null, Interval, Interval);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Stops the timer, cancels every running job.py and waits for the first round.</summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        await stopping.CancelAsync();
+        try
+        {
+            await FirstRound.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // The host gave up waiting.
+        }
+    }
+
+    /// <summary>Stops the timer and cancels every running job.py. The container may call it twice (the singleton and
+    /// the hosted service are one object); the token source is left to the collector, as a read may still hold its
+    /// token.</summary>
+    public void Dispose()
+    {
+        timer?.Dispose();
+        if (Interlocked.Exchange(ref disposed, 1) == 0)
+        {
+            stopping.Cancel();
+        }
+    }
+
+    /// <summary>Reads the project now (after a successful write) and completes once a read that started after this
+    /// call has finished. Never throws.</summary>
+    public Task Reread(string project)
+    {
+        return Read(project, queue: true);
+    }
+
+    /// <summary>Runs a write (<c>backlog move</c>, <c>backlog stop</c>, <c>unstop</c>) with
+    /// <see cref="JobPy.WriteTimeout"/>.</summary>
+    public Task<JobPyResult> Write(IReadOnlyList<string> arguments)
+    {
+        return JobPy.Run(runner, time, arguments, JobPy.WriteTimeout, stopping.Token);
+    }
+
+    /// <summary>One round: every GitHub project in name order, one at a time. A round asked for while one runs is
+    /// skipped. Never throws.</summary>
+    internal async Task Round()
+    {
+        if (!await rounds.WaitAsync(0))
+        {
+            return;
+        }
+
+        try
+        {
+            List<string> names;
+            try
+            {
+                HashSet<string> folders = new(
+                    ProjectFinder.Find(root.Path).Select(project => project.Name), StringComparer.Ordinal);
+                names = [.. GithubBacklogRows.Read(root.Path).Where(folders.Contains).Order(StringComparer.Ordinal)];
+            }
+            catch (Exception)
+            {
+                logger.LogWarning("GitHub backlog round could not list the projects");
+                return;
+            }
+
+            foreach (string name in names)
+            {
+                if (stopping.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                await Read(name, queue: false);
+            }
+        }
+        finally
+        {
+            rounds.Release();
+        }
+    }
+
+    /// <summary>Starts a read of the project, or, while one runs, returns that read (<paramref name="queue"/> false)
+    /// or the one queued after it (<paramref name="queue"/> true; asks that wait together share it).</summary>
+    private Task Read(string project, bool queue)
+    {
+        Slot slot = slots.GetOrAdd(project, _ => new Slot());
+        TaskCompletionSource? start = null;
+        Task result;
+        lock (slot.Gate)
+        {
+            if (slot.Running is null)
+            {
+                start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                slot.Running = start;
+                result = start.Task;
+            }
+            else if (!queue)
+            {
+                return slot.Running.Task;
+            }
+            else
+            {
+                slot.Queued ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                slot.Asks += 1;
+                result = slot.Queued.Task;
+            }
+        }
+
+        if (start is not null)
+        {
+            _ = Drive(slot, project, start);
+        }
+
+        return result;
+    }
+
+    /// <summary>Runs the read, then the queued one if any, until nothing waits.</summary>
+    private async Task Drive(Slot slot, string project, TaskCompletionSource current)
+    {
+        while (true)
+        {
+            try
+            {
+                slot.State = await ReadOnce(project);
+            }
+            catch (Exception)
+            {
+                logger.LogWarning("GitHub backlog read failed");
+                slot.State = new GithubBacklog(GithubReadState.Failed, null, null, "the backlog read failed");
+            }
+
+            TaskCompletionSource? next;
+            lock (slot.Gate)
+            {
+                next = slot.Queued;
+                slot.Queued = null;
+                slot.Asks = 0;
+                slot.Running = next;
+            }
+
+            current.TrySetResult();
+            if (next is null)
+            {
+                return;
+            }
+
+            current = next;
+        }
+    }
+
+    private async Task<GithubBacklog> ReadOnce(string project)
+    {
+        JobPyResult result = await JobPy.Run(
+            runner, time, ["backlog", "show", "--project", project], JobPy.ShowTimeout, stopping.Token);
+        string error = JobPy.LastLine(result.Stderr);
+        if (result.TimedOut)
+        {
+            return Failed(error, "job.py backlog show did not finish in time");
+        }
+
+        if (result.ExitCode != 0)
+        {
+            return Failed(
+                error, "job.py backlog show exited with code " + result.ExitCode.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return Parse(result.Stdout) is (Backlog backlog, string version)
+            ? new GithubBacklog(GithubReadState.Ready, backlog, version, null)
+            : Failed(error, "job.py backlog show printed no valid backlog JSON");
+    }
+
+    private static GithubBacklog Failed(string error, string fallback)
+    {
+        return new GithubBacklog(GithubReadState.Failed, null, null, error.Length > 0 ? error : fallback);
+    }
+
+    /// <summary>The backlog and version from <c>backlog show</c> JSON, or <c>null</c> when it does not parse. Items
+    /// keep Project order; an item's <c>Line</c> is its row index, where the stop line is the row at index
+    /// <c>stop</c>. The version is the SHA-256 of the compact JSON of <c>items</c> and <c>stop</c> only (never
+    /// <c>fetched</c>). Titles and jobs lose their Unicode category C characters and are capped; a category that is
+    /// not a known name is dropped.</summary>
+    public static (Backlog Backlog, string Version)? Parse(string json)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            JsonElement rootElement = document.RootElement;
+            if (rootElement.ValueKind != JsonValueKind.Object
+                || !rootElement.TryGetProperty("items", out JsonElement items)
+                || items.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            int count = items.GetArrayLength();
+            int? stop = null;
+            if (rootElement.TryGetProperty("stop", out JsonElement stopElement) && stopElement.ValueKind != JsonValueKind.Null)
+            {
+                if (stopElement.ValueKind != JsonValueKind.Number || !stopElement.TryGetInt32(out int stopIndex)
+                    || stopIndex < 0 || stopIndex > count)
+                {
+                    return null;
+                }
+
+                stop = stopIndex;
+            }
+
+            List<BacklogEntry> open = [];
+            List<BacklogEntry> approval = [];
+            List<BacklogEntry> user = [];
+            List<BacklogEntry> done = [];
+            int index = 0;
+            foreach (JsonElement item in items.EnumerateArray())
+            {
+                BacklogEntry? entry = Entry(item);
+                if (entry is null)
+                {
+                    return null;
+                }
+
+                int row = stop is int at && index >= at ? index + 1 : index;
+                (entry.Mark switch
+                {
+                    " " => open,
+                    "?" => approval,
+                    "h" => user,
+                    _ => done,
+                }).Add(entry with { Line = row });
+                index += 1;
+            }
+
+            return (new Backlog(open, approval, user, done) { StopLine = stop }, Version(items, stopElement: stop));
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static BacklogEntry? Entry(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object
+            || !item.TryGetProperty("number", out JsonElement numberElement)
+            || numberElement.ValueKind != JsonValueKind.Number
+            || !numberElement.TryGetInt32(out int number)
+            || number < 1
+            || Text(item, "mark") is not string mark
+            || !Marks.Contains(mark)
+            || Text(item, "title") is not string rawTitle)
+        {
+            return null;
+        }
+
+        if (!Optional(item, "after", out string? after) || !Optional(item, "category", out string? category)
+            || !Optional(item, "job", out string? job))
+        {
+            return null;
+        }
+
+        string title = ClaimWatcher.Clean(rawTitle, MaxTitleLength);
+        string cleanJob = job is null ? "" : ClaimWatcher.Clean(job, MaxJobLength);
+        string rest = mark == "x" && cleanJob.Length > 0 ? "→ " + cleanJob : "";
+        List<BacklogDependency> dependencies = after is null ? [] : BacklogParser.ParseAfter(after);
+        return new BacklogEntry(title, rest, number, mark, null, dependencies)
+        {
+            Category = StoryCategory.IsName(category) ? category : null,
+        };
+    }
+
+    private static string? Text(JsonElement item, string name)
+    {
+        return item.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+    }
+
+    /// <summary>A missing or <c>null</c> field is <c>null</c> and fine; one that is there must be a string.</summary>
+    private static bool Optional(JsonElement item, string name, out string? value)
+    {
+        value = null;
+        if (!item.TryGetProperty(name, out JsonElement element) || element.ValueKind == JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        value = element.GetString();
+        return true;
+    }
+
+    private static string Version(JsonElement items, int? stopElement)
+    {
+        using MemoryStream buffer = new();
+        using (Utf8JsonWriter writer = new(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("items");
+            items.WriteTo(writer);
+            if (stopElement is int stop)
+            {
+                writer.WriteNumber("stop", stop);
+            }
+            else
+            {
+                writer.WriteNull("stop");
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return SafeFileReader.Version(buffer.ToArray());
+    }
+
+    /// <summary>One project's read state: the running read, the one queued after it, how many asks wait for that,
+    /// and the last result.</summary>
+    private sealed class Slot
+    {
+        public readonly object Gate = new();
+
+        public TaskCompletionSource? Running;
+
+        public TaskCompletionSource? Queued;
+
+        public int Asks;
+
+        private GithubBacklog state = GithubBacklog.Loading;
+
+        public GithubBacklog State
+        {
+            get => Volatile.Read(ref state);
+            set => Volatile.Write(ref state, value);
+        }
+    }
+}

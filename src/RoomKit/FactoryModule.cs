@@ -9,7 +9,9 @@ namespace RoomKit;
 /// <see cref="BacklogWorktree"/> and the backlog write lock to the services, maps the backlogs, backlog change
 /// (<c>POST</c>), story, search, inbox, tasks, history and doctor endpoints, serves <c>edit.js</c>, <c>counts.js</c>,
 /// <c>search.js</c>, <c>capture.js</c>, <c>history.js</c>, <c>doctor.js</c> and <c>live.js</c>, and adds the job and
-/// backlog push source and the <see cref="ClaimWatcher"/> (other machines' item claims). It needs <see cref="RoomKitOptions.CaptureNote"/>. Without it none of these exist.</summary>
+/// backlog push source, the <see cref="ClaimWatcher"/> (other machines' item claims) and the GitHub backlog watcher
+/// (the backlogs of <c>projects.json</c> rows with <c>"backlog": "github"</c>, read through <c>job.py</c>). It needs
+/// <see cref="RoomKitOptions.CaptureNote"/>. Without it none of these exist.</summary>
 public sealed class FactoryModule
 {
     /// <summary>The module's web files; an app without the module answers 404 for them.</summary>
@@ -45,7 +47,9 @@ public sealed class FactoryModule
     }
 
     /// <summary>The module's services: the root, the factory backlog, the write lock, the backlog worktrees next to
-    /// the token file, the job and backlog push source and the <see cref="ClaimWatcher"/>.</summary>
+    /// the token file, the job.py runner and the <see cref="GithubBacklogWatcher"/>, the job and backlog push source
+    /// and the <see cref="ClaimWatcher"/> (which carries the GitHub watcher, so <see cref="ChangeFingerprint.Build"/>
+    /// sees it).</summary>
     internal static void AddServices(RoomServices services, string root, string dataFolder)
     {
         FactoryRoot factoryRoot = new(root);
@@ -53,8 +57,16 @@ public sealed class FactoryModule
         services.Services.AddSingleton(new FactoryBacklog(root, services.Configuration[FactoryBacklog.ConfigKey]));
         services.Services.AddSingleton(new BacklogWriteLock());
         services.Services.AddSingleton(new BacklogWorktree(dataFolder, UnixOwner.CurrentUser()));
-        services.AddPushSource(new FactoryPushSource(factoryRoot));
-        services.Services.AddSingleton<ClaimWatcher>();
+        services.Services.AddSingleton<IJobPyRunner>(new ProcessJobPyRunner(factoryRoot, services.Configuration));
+        services.Services.AddSingleton<GithubBacklogWatcher>();
+        services.Services.AddHostedService(provider => provider.GetRequiredService<GithubBacklogWatcher>());
+        services.AddPushSource(
+            provider => new FactoryPushSource(factoryRoot, provider.GetRequiredService<GithubBacklogWatcher>()));
+        services.Services.AddSingleton(provider => new ClaimWatcher(
+            factoryRoot, provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<ILogger<ClaimWatcher>>())
+        {
+            Github = provider.GetRequiredService<GithubBacklogWatcher>(),
+        });
         services.Services.AddHostedService(provider => provider.GetRequiredService<ClaimWatcher>());
     }
 
