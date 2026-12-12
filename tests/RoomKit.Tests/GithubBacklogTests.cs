@@ -683,6 +683,9 @@ public sealed class GithubBacklogTests : IDisposable
         using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/story?project=Alpha&number=1"));
 
         Assert.Equal("# Alpha one\n\nFrom the file.\n", json.RootElement.GetProperty("markdown").GetString());
+        using HttpResponseMessage missing = await client.GetAsync("/api/story?project=Alpha&number=7");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal(StoryEndpoint.NotFoundBody, await missing.Content.ReadAsStringAsync());
         Assert.DoesNotContain(factory.JobPy.Lines, line => line.Contains("Alpha", StringComparison.Ordinal));
     }
 
