@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -687,6 +688,114 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.Equal(StoryEndpoint.NotFoundBody, await missing.Content.ReadAsStringAsync());
         Assert.DoesNotContain(factory.JobPy.Lines, line => line.Contains("Alpha", StringComparison.Ordinal));
+    }
+
+    // #20 a story word only in its story, #21 no story key, #22 a null story, #23 twice, #24 a story Category line
+    // but no JSON category, #25 a JSON category that its story contradicts. "zebra" is in every story text.
+    private static readonly string SearchItems =
+        Item(20, " ", "Twenty", story: "\"# Twenty\\n\\nA zebra walks by.\\n\"") + ","
+        + Item(21, " ", "Twenty-one") + "," + Item(22, "?", "Twenty-two", story: "null") + ","
+        + Item(23, " ", "Twenty-three", story: "\"zebra A\\n\"") + ","
+        + Item(23, "h", "Twenty-three again", story: "\"zebra B\\n\"") + ","
+        + Item(24, " ", "Twenty-four", story: "\"# Four\\n\\nCategory: ui\\n\\nzebra\\n\"") + ","
+        + Item(25, " ", "Twenty-five", category: "bug", story: "\"Category: ui\\n\\nzebra\\n\"");
+
+    [Fact]
+    public async Task Search_FindsAGithubItemByItsStoryTextAndLinksIt()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SearchItems, "null"));
+        HttpClient client = await Started(factory);
+
+        JsonElement[] items = await Search(client, "/api/search?q=walks%20ZEBRA&project=Gamma");
+
+        JsonElement twenty = Assert.Single(items);
+        Assert.Equal(20, twenty.GetProperty("number").GetInt32());
+        Assert.Equal("story", twenty.GetProperty("match").GetString());
+        Assert.True(twenty.GetProperty("story").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Search_LinksOnlyAGithubItemWithOneStoryText()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SearchItems, "null"));
+        HttpClient client = await Started(factory);
+
+        JsonElement[] items = await Search(client, "/api/search?q=Twenty&project=Gamma");
+
+        Assert.Equal(
+            ["20:True", "21:False", "22:False", "23:False", "23:False", "24:True", "25:True"],
+            items.Select(item => item.GetProperty("number").GetInt32() + ":" + item.GetProperty("story").GetBoolean())
+                .Order(StringComparer.Ordinal));
+        // The story word finds every item with a story text, never one without (#21, #22).
+        JsonElement[] zebra = await Search(client, "/api/search?q=zebra&project=Gamma");
+        Assert.Equal(
+            ["20", "23", "23", "24", "25"],
+            zebra.Select(item => item.GetProperty("number").GetInt32().ToString(CultureInfo.InvariantCulture))
+                .Order(StringComparer.Ordinal));
+        Assert.All(zebra, item => Assert.Equal("story", item.GetProperty("match").GetString()));
+    }
+
+    [Fact]
+    public async Task Search_CategoryOfAGithubItemIsTheJsonsElseItsStoryText()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SearchItems, "null"));
+        HttpClient client = await Started(factory);
+
+        JsonElement ui = Assert.Single(await Search(client, "/api/search?category=ui&project=Gamma"));
+        Assert.Equal(24, ui.GetProperty("number").GetInt32());
+        Assert.Equal("ui", ui.GetProperty("category").GetString());
+        Assert.Equal("filter", ui.GetProperty("match").GetString());
+        JsonElement bug = Assert.Single(await Search(client, "/api/search?q=zebra&category=bug"));
+        Assert.Equal(25, bug.GetProperty("number").GetInt32());
+        Assert.Equal("bug", bug.GetProperty("category").GetString());
+        JsonElement twenty = Assert.Single(await Search(client, "/api/search?q=%2320&project=Gamma"));
+        Assert.Equal(JsonValueKind.Null, twenty.GetProperty("category").ValueKind);
+    }
+
+    [Fact]
+    public async Task Search_OfAGithubProject_ReadsOnlyMemory()
+    {
+        string gamma = Path.Combine(root.Path, Project);
+        File.WriteAllText(
+            Path.Combine(gamma, "backlog.md"),
+            "- [ ] [#20](backlog/020-local.md) Local twenty\n- [ ] [#21](backlog/021-local.md) Local twenty-one\n");
+        TempFactoryRoot.AddStory(gamma, "020-local.md", "# Local twenty\n\nA quokka from the file.\n");
+        TempFactoryRoot.AddStory(gamma, "021-local.md", "# Local twenty-one\n\nA zebra quokka from the file.\n");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SearchItems, "null"));
+        HttpClient client = await Started(factory);
+
+        Assert.Empty(await Search(client, "/api/search?q=quokka"));
+        JsonElement[] zebra = await Search(client, "/api/search?q=zebra&project=Gamma");
+        Assert.DoesNotContain(zebra, item => item.GetProperty("number").GetInt32() == 21);
+        Assert.DoesNotContain(zebra, item => item.GetProperty("title").GetString()!.StartsWith("Local", StringComparison.Ordinal));
+        Assert.Equal(["backlog show --project Gamma --stories"], factory.JobPy.Lines);
+    }
+
+    [Fact]
+    public async Task Search_OfAFileProject_LinksAndMatchesItsStoryFileAsBefore()
+    {
+        string alpha = Path.Combine(root.Path, "Alpha");
+        TempFactoryRoot.AddStory(alpha, "001-a.md", "# Alpha one\n\nCategory: docs\n\nA zebra in a file.\n");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SearchItems, "null"));
+        HttpClient client = await Started(factory);
+
+        JsonElement one = Assert.Single(await Search(client, "/api/search?q=zebra&project=Alpha"));
+        Assert.Equal("story", one.GetProperty("match").GetString());
+        Assert.True(one.GetProperty("story").GetBoolean());
+        Assert.Equal("docs", one.GetProperty("category").GetString());
+        JsonElement task = Assert.Single(await Search(client, "/api/search?q=task&project=Alpha"));
+        Assert.False(task.GetProperty("story").GetBoolean());
+    }
+
+    private static async Task<JsonElement[]> Search(HttpClient client, string route)
+    {
+        using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync(route));
+        return [.. json.RootElement.GetProperty("items").EnumerateArray().Select(item => item.Clone())];
     }
 
     [Theory]

@@ -23,8 +23,10 @@ internal sealed record SearchQuery(string Text, string? Mark, string? Project, s
 /// number (<c>#N</c>, <c>Name#N</c>), by words in the title or rest, or else by words in the story (read only
 /// through <see cref="StoryReader.Read"/>, and only for an item that passes the filters and did not match on its
 /// title, or for its category: at most once per item). A GitHub backlog comes from the
-/// <see cref="GithubBacklogWatcher"/>'s memory: its items have no story, so only their number, title and rest match,
-/// and their category is the JSON's. Read-only; <c>q</c> is only compared as text, never used as a path, pattern or log value.</summary>
+/// <see cref="GithubBacklogWatcher"/>'s memory, and so does each item's story text (the text <c>/api/story</c>
+/// serves): it feeds the story match, the category when the JSON has none, and <c>Story</c>, which is true only for
+/// a number that is there once and has a story text. Read-only; <c>q</c> is only compared as text, never used as a
+/// path, pattern or log value.</summary>
 internal static partial class SearchEndpoint
 {
     public const string Route = "/api/search";
@@ -138,6 +140,7 @@ internal static partial class SearchEndpoint
             }
 
             bool fromJson = backlogs.IsGithub(project.Name);
+            GithubStories githubStories = fromJson ? backlogs.State(project.Name).Stories : GithubStories.None;
             if ((empty && !hasFilter)
                 || (query.Project is not null && !string.Equals(project.Name, query.Project, StringComparison.Ordinal))
                 || (number?.Project is not null
@@ -156,7 +159,7 @@ internal static partial class SearchEndpoint
 
                 // The story is read at most once per item, and only when needed: for the category filter, the story
                 // match or a returned item's category.
-                StoryText story = new(project, entry, fromJson);
+                StoryText story = new(project, entry, fromJson ? githubStories : null);
                 if (query.Category is not null && !string.Equals(story.Category, query.Category, StringComparison.Ordinal))
                 {
                     continue;
@@ -164,22 +167,22 @@ internal static partial class SearchEndpoint
 
                 if (empty)
                 {
-                    filtered.Add((ToItem(project, entry, mark, MatchFilter), story));
+                    filtered.Add((ToItem(project, entry, mark, MatchFilter, story.Linked(file.Backlog)), story));
                 }
                 else if (number is not null)
                 {
                     if (entry.Number == number.Number)
                     {
-                        numbers.Add((ToItem(project, entry, mark, MatchNumber), story));
+                        numbers.Add((ToItem(project, entry, mark, MatchNumber, story.Linked(file.Backlog)), story));
                     }
                 }
                 else if (words.All(word => Contains(entry.Title, word) || Contains(entry.Rest, word)))
                 {
-                    titles.Add((ToItem(project, entry, mark, MatchTitle), story));
+                    titles.Add((ToItem(project, entry, mark, MatchTitle, story.Linked(file.Backlog)), story));
                 }
                 else if (StoryMatches(story, words))
                 {
-                    stories.Add((ToItem(project, entry, mark, MatchStory), story));
+                    stories.Add((ToItem(project, entry, mark, MatchStory, story.Linked(file.Backlog)), story));
                 }
             }
         }
@@ -204,7 +207,7 @@ internal static partial class SearchEndpoint
     }
 
     private static SearchItem ToItem(
-        ProjectFolder project, BacklogEntry entry, string mark, string match)
+        ProjectFolder project, BacklogEntry entry, string mark, string match, bool story)
     {
         return new SearchItem(
             project.Name,
@@ -212,7 +215,7 @@ internal static partial class SearchEndpoint
             mark,
             entry.Title,
             entry.Rest,
-            entry.Number is not null && entry.Story is not null,
+            story,
             match,
             null);
     }
@@ -245,7 +248,8 @@ internal static partial class SearchEndpoint
     private sealed record NumberQuery(string? Project, int Number);
 
     /// <summary>One item's story, read on first use only (a numbered line with a story link, through
-    /// <see cref="StoryReader.Read"/>), then kept for the rest of the item's checks.</summary>
+    /// <see cref="StoryReader.Read"/>; for a GitHub item its text in the watcher's memory), then kept for the rest
+    /// of the item's checks.</summary>
     private sealed class StoryText
     {
         private readonly ProjectFolder project;
@@ -256,13 +260,13 @@ internal static partial class SearchEndpoint
 
         private string? text;
 
-        private readonly bool fromJson;
+        private readonly GithubStories? github;
 
-        public StoryText(ProjectFolder project, BacklogEntry entry, bool fromJson)
+        public StoryText(ProjectFolder project, BacklogEntry entry, GithubStories? github)
         {
             this.project = project;
             this.entry = entry;
-            this.fromJson = fromJson;
+            this.github = github;
         }
 
         public string? Text
@@ -272,15 +276,35 @@ internal static partial class SearchEndpoint
                 if (!read)
                 {
                     read = true;
-                    text = fromJson || entry.Number is null || entry.Story is null ? null : StoryReader.Read(project, entry);
+                    text = entry.Number is not int number ? null
+                        : github is not null ? github.Story(number)
+                        : entry.Story is null ? null
+                        : StoryReader.Read(project, entry);
                 }
 
                 return text;
             }
         }
 
-        /// <summary>The story's category; for a GitHub item the category of its JSON.</summary>
-        public string? Category => fromJson ? entry.Category : StoryCategory.Parse(Text);
+        /// <summary>The story's category; for a GitHub item the category of its JSON, else its story text's.</summary>
+        public string? Category => github is not null && entry.Category is not null
+            ? entry.Category
+            : StoryCategory.Parse(Text);
+
+        /// <summary>Whether the item links its story: a file line with a numbered story link, or a GitHub item whose
+        /// number is on one row of <paramref name="backlog"/> only (<see cref="GithubStories.OnlyRow"/>) and has a
+        /// story text in memory.</summary>
+        public bool Linked(Backlog backlog)
+        {
+            if (entry.Number is not int number)
+            {
+                return false;
+            }
+
+            return github is null
+                ? entry.Story is not null
+                : Text is not null && GithubStories.OnlyRow(backlog, number) is not null;
+        }
     }
 
     [GeneratedRegex(@"\A[ \t]*(?<name>[^\s#]*)[ \t]*#[ \t]*(?<number>[0-9]{1,9})[ \t]*\z", RegexOptions.CultureInvariant)]

@@ -64,6 +64,14 @@ internal sealed class GithubStories
     /// <summary>No stories (loading, failed, or a backlog whose items have none).</summary>
     public static readonly GithubStories None = new(new Dictionary<int, string>(), []);
 
+    /// <summary>The item with <paramref name="number"/> when it is on exactly one row of the backlog, else
+    /// <c>null</c>: only such an item's story is served (<c>/api/story</c>) and linked (<c>/api/search</c>).</summary>
+    public static BacklogEntry? OnlyRow(Backlog backlog, int number)
+    {
+        List<BacklogEntry> matches = [.. backlog.All.Where(entry => entry.Number == number)];
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
     private readonly IReadOnlyDictionary<int, string> byNumber;
 
     private readonly ConcurrentDictionary<int, IReadOnlyList<StoryBlock>> blocks = new();
