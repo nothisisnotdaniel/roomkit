@@ -109,6 +109,27 @@ public sealed class RepoDocsTests
     }
 
     [Fact]
+    public void Docs_FactoryModule_DescribesTheGithubBacklogReaderAndAFakeRunner()
+    {
+        string docs = Read(Path.Combine("docs", "roomkit.md"));
+        int start = docs.IndexOf("\n## Factory module\n", StringComparison.Ordinal);
+        Assert.True(start >= 0, "docs/roomkit.md has no Factory module section");
+        int end = docs.IndexOf("\n## ", start + 1, StringComparison.Ordinal);
+        string section = end < 0 ? docs[start..] : docs[start..end];
+
+        Assert.Contains("`GithubBacklogReader`", section, StringComparison.Ordinal);
+        Assert.Contains("`IJobPyRunner`", section, StringComparison.Ordinal);
+        foreach (string state in new[] { "`Loading`", "`Ready`", "`Failed`" })
+        {
+            Assert.Contains(state, section, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Neither runs job.py", section, StringComparison.Ordinal);
+        Assert.Contains("`Story` is always `null`", section, StringComparison.Ordinal);
+        Assert.Contains("Register it there and nowhere later", section, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Repo_HoldsNoNuGetConfig()
     {
         string repo = RepoCopy.RepoFolder();

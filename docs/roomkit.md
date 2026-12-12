@@ -43,6 +43,9 @@ The public types are few. Most of the code is `internal`. The public ones are:
 - Safe file access: `SafeFileReader`, `SafeFileWriter`, `NoFollowStat`, `PathStat` and `PathKind`.
 - Weekly plans (#21): `WeekPlanReader`, `WeekJobFiles` and `WeekAnswer`, and the answer's records `WeekResponse`,
   `WeekEntry`, `WeekPlan`, `WeekDates`, `WeekGoal`, `WeekTask`, `WeekItem` and `WeekRelease` (see Weekly plans).
+- GitHub backlogs, read-only (#28): `GithubBacklogReader` (from the services), `GithubBacklogs`, `GithubBacklog`
+  and `GithubReadState`; and the job.py runner seam `IJobPyRunner` with its `JobPyResult`, which an app or its
+  tests may register (see GitHub backlogs under Factory module).
 
 ## Core
 
@@ -140,6 +143,23 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     fails, its exit sets the answer and the re-read still runs.
   - `approve`, `done`, `drop`, `add`, `capture`, `title`, `story`, `note` and `category` are `409
     github_backlog` and run nothing; `/api/story` is `404` with `reason: "github_backlog"`.
+  - Reading from an app: get `GithubBacklogReader` from the app's services (the module registers it).
+    `State(project)` gives a `GithubBacklog` and `Snapshot()` a `GithubBacklogs` (`IsGithub(project)`,
+    `State(project)` and `Read(folder)`, a `BacklogFile` with no bytes for a ready GitHub project, else the
+    project's `backlog.md`). Neither runs job.py: both read the watcher's memory and `projects.json` only, so
+    they never change the 30 s schedule. A `GithubBacklog` has `State` (`GithubReadState`): `Loading` before the
+    first read finished (also for a project that is no GitHub row; `Reason` `"loading"`), `Ready` (`Backlog`
+    and `Version`, the same version `/api/backlogs` shows) or `Failed` (`Reason` `"github_failed"`, `Error` the
+    same cleaned, masked line `/api/backlogs` shows); `Backlog`, `Version` and `Error` are `null` where they do
+    not apply. A ready `Backlog` holds the items in its groups by mark, each with `Number`, `Mark`, the cleaned
+    `Title`, `Category`, its `After` dependencies and `Line` (its row index); `Story` is always `null`, as
+    `backlog show` prints none, and `Backlog.StopLine` is the JSON's `stop`.
+  - Faking job.py: the module registers the real `IJobPyRunner` before the app's `RoomServices` hook runs, and
+    the watcher gets the last registration. An app (or its tests) that registers its own `IJobPyRunner` in that
+    hook (`services.Services.AddSingleton<IJobPyRunner>(fake)`) has every `backlog show` and write go to it, and
+    no process starts. Register it there and nowhere later: a later registration would win instead. Its `Run`
+    gets the argument list and a token that is cancelled at the timeout or when the host stops, and returns a
+    `JobPyResult` (`ExitCode`, `Stdout`, `Stderr`, `TimedOut`; `JobPyResult.Timeout` for a run that timed out).
 
 The module needs `CaptureNote` (one line; missing or multi-line throws `ArgumentException`).
 
