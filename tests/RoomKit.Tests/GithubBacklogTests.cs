@@ -556,6 +556,146 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Equal(["Beta"], GithubBacklogRows.Read(root.Path));
     }
 
+    [Fact]
+    public async Task Reader_IsLoadingBeforeTheFirstRead()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        TaskCompletionSource<JobPyResult> first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (_, _) => first.Task;
+        await factory.TokenClient();
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 1, "the first show");
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Loading, state.State);
+        Assert.Equal("loading", state.Reason);
+        Assert.Null(state.Backlog);
+        Assert.Null(state.Version);
+        Assert.False(state.IsReady);
+        first.SetResult(new JobPyResult(0, Json(Items, "2"), ""));
+        await factory.Services.GetRequiredService<GithubBacklogWatcher>().FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+    }
+
+    [Fact]
+    public async Task Reader_GivesTheReadyBacklogWithTheEndpointsVersion()
+    {
+        string items = Item(3, " ", "Third\\u0007", "#1; Times#5", "bug") + "," + Item(1, "?", "First") + ","
+            + Item(5, "h", "Fifth") + "," + Item(2, " ", "Second");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(items, "1"));
+        HttpClient client = await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Ready, state.State);
+        Assert.True(state.IsReady);
+        Assert.Null(state.Reason);
+        Assert.Null(state.Error);
+        Assert.Equal((await Entry(client, Project)).GetProperty("version").GetString(), state.Version);
+        Assert.Equal(Version(items, "1"), state.Version);
+        Backlog backlog = Assert.IsType<Backlog>(state.Backlog);
+        Assert.Equal(1, backlog.StopLine);
+        Assert.Equal(["0:3: :Third", "4:2: :Second"], backlog.Open.Select(Row));
+        Assert.Equal(["2:1:?:First"], backlog.Approval.Select(Row));
+        Assert.Equal(["3:5:h:Fifth"], backlog.User.Select(Row));
+        Assert.Empty(backlog.Done);
+        BacklogEntry third = backlog.Open[0];
+        Assert.Equal("bug", third.Category);
+        Assert.Equal([new BacklogDependency(null, 1), new BacklogDependency("Times", 5)], third.After);
+        Assert.All(backlog.Open.Concat(backlog.Approval).Concat(backlog.User), entry => Assert.Null(entry.Story));
+    }
+
+    [Fact]
+    public async Task Reader_GivesTheFailureWithTheEndpointsError()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(
+            2, "", "Traceback\nerror: gh \u0007failed ghp_abcdefghij0123456789ABCDEFGHIJ012345\n");
+        HttpClient client = await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Failed, state.State);
+        Assert.Equal("github_failed", state.Reason);
+        Assert.Null(state.Backlog);
+        Assert.Equal("error: gh failed ***", state.Error);
+        await AssertFailed(client, "error: gh failed ***");
+    }
+
+    [Fact]
+    public async Task ReaderSnapshot_TellsGithubFromFileProjectsAndReadsTheReadyBacklog()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklogs snapshot = reader.Snapshot();
+
+        Assert.True(snapshot.IsGithub(Project));
+        Assert.False(snapshot.IsGithub("Alpha"));
+        Assert.Equal(GithubReadState.Ready, snapshot.State(Project).State);
+        BacklogFile file = Assert.IsType<BacklogFile>(
+            snapshot.Read(new ProjectFolder(Project, Path.Combine(root.Path, Project))));
+        Assert.Equal(Version(Items, "2"), file.Version);
+        Assert.Empty(file.Bytes);
+        Assert.Equal([10, 11, 13, 14], file.Backlog.Open.Select(entry => entry.Number ?? 0));
+        BacklogFile alpha = Assert.IsType<BacklogFile>(
+            snapshot.Read(new ProjectFolder("Alpha", Path.Combine(root.Path, "Alpha"))));
+        Assert.Equal(1, alpha.Backlog.Open.Single().Number);
+    }
+
+    [Fact]
+    public async Task Reader_RunsNoJobPy()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+        Assert.Equal(1, factory.JobPy.Shows);
+
+        for (int index = 0; index < 50; index++)
+        {
+            Assert.True(reader.Snapshot().IsGithub(Project));
+            Assert.True(reader.State(Project).IsReady);
+        }
+
+        Assert.Equal(1, factory.JobPy.Shows);
+        await Tick(factory);
+        Assert.Equal(2, factory.JobPy.Shows);
+        for (int index = 0; index < 50; index++)
+        {
+            _ = reader.Snapshot();
+            _ = reader.State(Project);
+        }
+
+        Assert.Equal(2, factory.JobPy.Shows);
+        Assert.Equal(["backlog show --project Gamma", "backlog show --project Gamma"], factory.JobPy.Lines);
+    }
+
+    [Fact]
+    public async Task AppRegisteredRunner_GetsTheShowAndNoProcessStarts()
+    {
+        FakeJobPy own = new() { Respond = Show(Json(Items, "2")) };
+        await using SampleServerFactory factory = new(
+            root.Path, addServices: services => services.Services.AddSingleton<IJobPyRunner>(own));
+        await Started(factory);
+        FakeJobPy.WaitUntil(() => own.Shows == 1, "the app runner's show");
+
+        Assert.Equal(["backlog show --project Gamma"], own.Lines);
+        Assert.Empty(factory.JobPy.Calls);
+        Assert.Same(own, factory.Services.GetRequiredService<IJobPyRunner>());
+        Assert.True(factory.Services.GetRequiredService<GithubBacklogReader>().State(Project).IsReady);
+    }
+
+    private static string Row(BacklogEntry entry)
+    {
+        return entry.Line + ":" + entry.Number + ":" + entry.Mark + ":" + entry.Title;
+    }
+
     private static string Item(
         int number, string mark, string title, string? after = null, string? category = null, string? job = null)
     {

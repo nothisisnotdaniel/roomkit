@@ -7,15 +7,16 @@ namespace RoomKit;
 
 /// <summary>One finished (or timed-out) <c>job.py</c> run: its exit code (<c>-1</c> when it timed out or could not
 /// start), its stdout and stderr, and whether it ran past its timeout.</summary>
-internal sealed record JobPyResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false)
+public sealed record JobPyResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false)
 {
     /// <summary>A run that timed out (or was cancelled when the host stopped).</summary>
     public static readonly JobPyResult Timeout = new(-1, "", "", true);
 }
 
-/// <summary>Runs <c>&lt;FactoryRoot&gt;/factory/tools/job.py</c> with an argument list. The fake in the tests
-/// replaces it; requests never get one.</summary>
-internal interface IJobPyRunner
+/// <summary>Runs <c>&lt;FactoryRoot&gt;/factory/tools/job.py</c> with an argument list. The factory module registers
+/// the real runner; an app (or its tests) may register its own in its <see cref="RoomServices"/> hook, and the last
+/// registration wins. Requests never get one.</summary>
+public interface IJobPyRunner
 {
     /// <summary>Runs job.py with <paramref name="arguments"/> (no shell) and returns its result. When
     /// <paramref name="cancellation"/> is cancelled the run stops: the process is killed and the call returns a

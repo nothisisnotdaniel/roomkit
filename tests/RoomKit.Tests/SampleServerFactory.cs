@@ -8,7 +8,9 @@ namespace RoomKit.Tests;
 /// <summary>Hosts the sample app in memory (no real port) like <c>ServerFactory</c>, with the factory module: <c>FactoryRoot</c> is the given
 /// temp root, the token file sits in its own temp folder (deleted on dispose), pushes go to <see cref="Push"/>, the
 /// update check to <see cref="Update"/>, job.py to <see cref="JobPy"/>, and the clock is <see cref="Time"/>, whose
-/// timers never fire. Clients send <c>Host: 127.0.0.1:8201</c>. A given <paramref name="badge"/> is set through the public service hook.</summary>
+/// timers never fire. Clients send <c>Host: 127.0.0.1:8201</c>. The public service hook registers <see cref="JobPy"/>
+/// first, then sets a given <paramref name="badge"/>, then runs <paramref name="addServices"/>, so a job.py runner that
+/// one registers is the last registration and the watcher gets it.</summary>
 internal sealed class SampleServerFactory : IAsyncDisposable
 {
     private readonly TempTokenFolder tokenFolder = new();
@@ -16,7 +18,7 @@ internal sealed class SampleServerFactory : IAsyncDisposable
     private readonly WebApplication app;
 
     public SampleServerFactory(string factoryRoot, string environment = "Production", Action<RoomRoutes>? map = null,
-        IPushBadgeSource? badge = null)
+        IPushBadgeSource? badge = null, Action<RoomServices>? addServices = null)
     {
         TokenFile = Path.Combine(tokenFolder.Path, "SampleRoom", AccessToken.FileName);
         StringWriter error = new();
@@ -34,7 +36,16 @@ internal sealed class SampleServerFactory : IAsyncDisposable
             map ?? SampleRoom.Map,
             null,
             new FactoryModule(SampleRoom.Jobs),
-            badge is null ? null : services => services.SetPushBadge(badge),
+            services =>
+            {
+                services.Services.AddSingleton<IJobPyRunner>(JobPy);
+                if (badge is not null)
+                {
+                    services.SetPushBadge(badge);
+                }
+
+                addServices?.Invoke(services);
+            },
             builder =>
             {
                 builder.WebHost.UseTestServer();
@@ -43,7 +54,6 @@ internal sealed class SampleServerFactory : IAsyncDisposable
                 builder.Services.AddSingleton(new UpdateTransport(Update));
                 builder.Services.AddSingleton(new RunningVersion(AppVersion.Dev));
                 builder.Services.AddSingleton<ILoggerProvider>(Logs);
-                builder.Services.AddSingleton<IJobPyRunner>(JobPy);
             }) ?? throw new InvalidOperationException("The sample app did not build: " + error);
     }
 

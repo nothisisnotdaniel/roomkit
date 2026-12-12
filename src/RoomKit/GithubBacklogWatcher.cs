@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace RoomKit;
 
 /// <summary>Where the last <c>backlog show</c> of a GitHub project stands.</summary>
-internal enum GithubReadState
+public enum GithubReadState
 {
     /// <summary>No read has finished yet.</summary>
     Loading,
@@ -17,9 +17,13 @@ internal enum GithubReadState
     Failed,
 }
 
-/// <summary>What the <see cref="GithubBacklogWatcher"/> knows about one GitHub backlog: the parsed <c>Backlog</c> and
-/// its <c>Version</c> when <c>Ready</c>, the cleaned <c>Error</c> when <c>Failed</c>.</summary>
-internal sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, string? Version, string? Error)
+/// <summary>What RoomKit knows about one GitHub backlog: the parsed <c>Backlog</c> and its <c>Version</c> when
+/// <c>Ready</c>, the cleaned and masked <c>Error</c> when <c>Failed</c>, neither while <c>Loading</c>.</summary>
+/// <param name="State">Where the last read stands.</param>
+/// <param name="Backlog">The backlog when ready, else <c>null</c>.</param>
+/// <param name="Version">The backlog's version when ready (the one <c>/api/backlogs</c> shows), else <c>null</c>.</param>
+/// <param name="Error">The cleaned, masked last stderr line of a failed read, else <c>null</c>.</param>
+public sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, string? Version, string? Error)
 {
     /// <summary>The <c>reason</c> of an unreadable entry before the first read.</summary>
     public const string LoadingReason = "loading";
@@ -27,8 +31,10 @@ internal sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, st
     /// <summary>The <c>reason</c> of an unreadable entry after a failed read.</summary>
     public const string FailedReason = "github_failed";
 
+    /// <summary>The state before the first read finished.</summary>
     public static readonly GithubBacklog Loading = new(GithubReadState.Loading, null, null, null);
 
+    /// <summary>Whether the last read gave a backlog.</summary>
     public bool IsReady => State == GithubReadState.Ready;
 
     /// <summary><c>null</c> when ready, else <see cref="LoadingReason"/> or <see cref="FailedReason"/>.</summary>
@@ -40,7 +46,7 @@ internal sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, st
     };
 
     /// <summary>The text <c>/api/changes</c> hashes: the state, the version and the error, nothing else.</summary>
-    public string Print()
+    internal string Print()
     {
         return State.ToString() + "\0" + (Version ?? "-") + "\0" + (Error ?? "-");
     }
@@ -49,18 +55,19 @@ internal sealed record GithubBacklog(GithubReadState State, Backlog? Backlog, st
 /// <summary>One request's view of the GitHub backlogs: which projects are GitHub rows (read from
 /// <c>projects.json</c> once) and each one's state from the watcher's memory at that moment. A project that is no
 /// GitHub row reads its <c>backlog.md</c> as before.</summary>
-internal sealed class GithubBacklogs
+public sealed class GithubBacklogs
 {
     /// <summary>No GitHub backlogs: every project is a file backlog.</summary>
     public static readonly GithubBacklogs None = new(new Dictionary<string, GithubBacklog>(StringComparer.Ordinal));
 
     private readonly IReadOnlyDictionary<string, GithubBacklog> states;
 
-    public GithubBacklogs(IReadOnlyDictionary<string, GithubBacklog> states)
+    internal GithubBacklogs(IReadOnlyDictionary<string, GithubBacklog> states)
     {
         this.states = states;
     }
 
+    /// <summary>Whether the project is a GitHub row of <c>projects.json</c>.</summary>
     public bool IsGithub(string project)
     {
         return states.ContainsKey(project);

@@ -47,9 +47,10 @@ public sealed class FactoryModule
     }
 
     /// <summary>The module's services: the root, the factory backlog, the write lock, the backlog worktrees next to
-    /// the token file, the job.py runner and the <see cref="GithubBacklogWatcher"/>, the job and backlog push source
-    /// and the <see cref="ClaimWatcher"/> (which carries the GitHub watcher, so <see cref="ChangeFingerprint.Build"/>
-    /// sees it).</summary>
+    /// the token file, the job.py runner (registered first, so a runner the app's hook registers wins), the
+    /// <see cref="GithubBacklogWatcher"/> and its public <see cref="GithubBacklogReader"/>, the job and backlog push
+    /// source and the <see cref="ClaimWatcher"/> (which carries the GitHub watcher, so
+    /// <see cref="ChangeFingerprint.Build"/> sees it).</summary>
     internal static void AddServices(RoomServices services, string root, string dataFolder)
     {
         FactoryRoot factoryRoot = new(root);
@@ -60,6 +61,8 @@ public sealed class FactoryModule
         services.Services.AddSingleton<IJobPyRunner>(new ProcessJobPyRunner(factoryRoot, services.Configuration));
         services.Services.AddSingleton<GithubBacklogWatcher>();
         services.Services.AddHostedService(provider => provider.GetRequiredService<GithubBacklogWatcher>());
+        services.Services.AddSingleton(
+            provider => new GithubBacklogReader(provider.GetRequiredService<GithubBacklogWatcher>()));
         services.AddPushSource(
             provider => new FactoryPushSource(factoryRoot, provider.GetRequiredService<GithubBacklogWatcher>()));
         services.Services.AddSingleton(provider => new ClaimWatcher(
