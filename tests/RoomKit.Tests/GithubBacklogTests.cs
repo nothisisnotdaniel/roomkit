@@ -116,6 +116,33 @@ public sealed class GithubBacklogTests : IDisposable
         await AssertFailed(client, new string('e', 300));
     }
 
+    [Theory]
+    [InlineData("error: bad credentials ghp_abcdefghij0123456789ABCDEFGHIJ012345", "error: bad credentials ***")]
+    [InlineData("fatal: github_pat_11ABCDEFG0123456789_abcdefghij rejected", "fatal: *** rejected")]
+    [InlineData("fatal: https://x-access-token:gho_secret0123@github.com/o/r.git failed",
+        "fatal: https://***@github.com/o/r.git failed")]
+    [InlineData("fatal: ghs_abcd\u0007efgh0123 denied", "fatal: *** denied")]
+    public void LastLine_MasksSecrets(string stderr, string expected)
+    {
+        Assert.Equal(expected, JobPy.LastLine("Traceback\n" + stderr + "\n"));
+    }
+
+    [Fact]
+    public void LastLine_MasksATokenTheCapWouldCut()
+    {
+        string stderr = new string('e', 290) + " ghp_abcdefghij0123456789ABCDEFGHIJ012345\n";
+
+        Assert.Equal(new string('e', 290) + " " + JobPy.Masked, JobPy.LastLine(stderr));
+    }
+
+    [Fact]
+    public void LastLine_KeepsTextWithoutSecrets()
+    {
+        const string Line = "error: gh api https://api.github.com/graphql: 502";
+
+        Assert.Equal(Line, JobPy.LastLine(Line + "\n"));
+    }
+
     [Fact]
     public async Task ShowPastItsTimeout_IsAFailure()
     {

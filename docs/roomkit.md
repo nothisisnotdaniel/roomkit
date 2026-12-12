@@ -107,7 +107,9 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   `<FactoryRoot>/factory/tools/job.py backlog show --project P`, run with an argument list (no shell) in the
   factory root by the interpreter in config key `FACTORY_PYTHON` (default `python3`, `python` on Windows). A
   missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file backlogs (and
-  the factory's own) keep the file paths; job.py is never run for them.
+  the factory's own) keep the file paths; job.py is never run for them. job.py runs with RoomKit's whole
+  environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment are trusted operator
+  input, like the factory root itself.
   - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
     timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
     memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
@@ -119,7 +121,7 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     `{"items":…,"stop":…}` (never `fetched`).
   - A read that exits non-zero, times out or prints JSON that does not parse makes the entry `readable: false`,
     `reason: "github_failed"`, with empty groups and `error` = job.py's last stderr line (control characters
-    dropped, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
+    dropped, GitHub tokens and URL credentials masked as `***`, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
     inbox, search and the counts list such a project as unreadable. `/api/changes` changes for the project
     exactly when its version, failure state or error does.
   - Writes: `top` runs `backlog move --project P N --top`; `place` before item M `--before M`; after item M

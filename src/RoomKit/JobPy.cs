@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RoomKit;
 
@@ -24,7 +25,7 @@ internal interface IJobPyRunner
 
 /// <summary>The <c>job.py</c> rules RoomKit shares: the config key of the interpreter, the named timeouts, the bounded
 /// run and the cleaning of the stderr text a response may show.</summary>
-internal static class JobPy
+internal static partial class JobPy
 {
     /// <summary>The config key of the Python interpreter (ASP.NET config, by default also the environment
     /// variable); <c>python3</c> when unset (<c>python</c> on Windows).</summary>
@@ -69,15 +70,20 @@ internal static class JobPy
         }
     }
 
+    /// <summary>What a masked secret becomes in a message.</summary>
+    public const string Masked = "***";
+
     /// <summary>The last non-empty line of <paramref name="stderr"/>, cleaned like
-    /// <see cref="ClaimWatcher.Clean(string)"/> (no Unicode category C characters, trimmed) and capped at
-    /// <see cref="MaxMessageLength"/> characters; empty when there is none.</summary>
+    /// <see cref="ClaimWatcher.Clean(string)"/> (no Unicode category C characters, trimmed), with secrets masked
+    /// (<see cref="Mask"/>) and capped at <see cref="MaxMessageLength"/> characters; empty when there is none.</summary>
     public static string LastLine(string stderr)
     {
         string[] lines = stderr.Split('\n');
         for (int index = lines.Length - 1; index >= 0; index--)
         {
-            string line = ClaimWatcher.Clean(lines[index], MaxMessageLength);
+            // Masked before the cap, so a cut never leaves a token's start behind, and after the cleaning, so a
+            // control character inside a token cannot hide it.
+            string line = Mask(ClaimWatcher.Clean(Mask(lines[index]), MaxMessageLength));
             if (line.Length > 0)
             {
                 return line;
@@ -86,6 +92,21 @@ internal static class JobPy
 
         return "";
     }
+
+    /// <summary><paramref name="text"/> with GitHub tokens (<c>ghp_</c>, <c>gho_</c>, <c>ghu_</c>, <c>ghs_</c>,
+    /// <c>ghr_</c>, <c>github_pat_</c>) and the credentials of a URL (<c>https://user:secret@host</c>) replaced by
+    /// <see cref="Masked"/>.</summary>
+    public static string Mask(string text)
+    {
+        string tokensMasked = TokenPattern().Replace(text, Masked);
+        return UrlCredentialsPattern().Replace(tokensMasked, "${scheme}" + Masked + "@");
+    }
+
+    [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})", RegexOptions.CultureInvariant)]
+    private static partial Regex TokenPattern();
+
+    [GeneratedRegex(@"(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@", RegexOptions.CultureInvariant)]
+    private static partial Regex UrlCredentialsPattern();
 }
 
 /// <summary>The real runner: starts the interpreter from <see cref="JobPy.ConfigKey"/> with job.py's path and the
