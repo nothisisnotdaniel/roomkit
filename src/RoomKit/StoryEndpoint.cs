@@ -82,8 +82,7 @@ internal static partial class StoryEndpoint
         }
 
         // A ready state always carries its backlog.
-        List<BacklogEntry> matches = [.. state.Backlog!.All.Where(entry => entry.Number == number)];
-        if (matches.Count != 1)
+        if (GithubStories.OnlyRow(state.Backlog!, number) is not BacklogEntry entry)
         {
             return NotFound();
         }
@@ -93,7 +92,6 @@ internal static partial class StoryEndpoint
             return Results.Content(GithubBody, "application/json", statusCode: StatusCodes.Status404NotFound);
         }
 
-        BacklogEntry entry = matches[0];
         return Results.Json(new StoryResponse(
             project, number, entry.Title, state.Stories.Blocks(number), text,
             SafeFileReader.Version(Encoding.UTF8.GetBytes(text)), entry.Category));

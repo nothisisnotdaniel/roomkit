@@ -141,7 +141,6 @@ internal static partial class SearchEndpoint
 
             bool fromJson = backlogs.IsGithub(project.Name);
             GithubStories githubStories = fromJson ? backlogs.State(project.Name).Stories : GithubStories.None;
-            HashSet<int> repeated = fromJson ? Repeated(file.Backlog) : [];
             if ((empty && !hasFilter)
                 || (query.Project is not null && !string.Equals(project.Name, query.Project, StringComparison.Ordinal))
                 || (number?.Project is not null
@@ -168,22 +167,22 @@ internal static partial class SearchEndpoint
 
                 if (empty)
                 {
-                    filtered.Add((ToItem(project, entry, mark, MatchFilter, story.Linked(repeated)), story));
+                    filtered.Add((ToItem(project, entry, mark, MatchFilter, story.Linked(file.Backlog)), story));
                 }
                 else if (number is not null)
                 {
                     if (entry.Number == number.Number)
                     {
-                        numbers.Add((ToItem(project, entry, mark, MatchNumber, story.Linked(repeated)), story));
+                        numbers.Add((ToItem(project, entry, mark, MatchNumber, story.Linked(file.Backlog)), story));
                     }
                 }
                 else if (words.All(word => Contains(entry.Title, word) || Contains(entry.Rest, word)))
                 {
-                    titles.Add((ToItem(project, entry, mark, MatchTitle, story.Linked(repeated)), story));
+                    titles.Add((ToItem(project, entry, mark, MatchTitle, story.Linked(file.Backlog)), story));
                 }
                 else if (StoryMatches(story, words))
                 {
-                    stories.Add((ToItem(project, entry, mark, MatchStory, story.Linked(repeated)), story));
+                    stories.Add((ToItem(project, entry, mark, MatchStory, story.Linked(file.Backlog)), story));
                 }
             }
         }
@@ -205,18 +204,6 @@ internal static partial class SearchEndpoint
     private static bool Contains(string text, string word)
     {
         return text.Contains(word, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>The numbers that are on more than one line of a GitHub backlog: <c>/api/story</c> answers 404 for
-    /// them, so they never link a story.</summary>
-    private static HashSet<int> Repeated(Backlog backlog)
-    {
-        return backlog.All
-            .Where(entry => entry.Number is not null)
-            .GroupBy(entry => entry.Number!.Value)
-            .Where(group => group.Count() > 1)
-            .Select(group => group.Key)
-            .ToHashSet();
     }
 
     private static SearchItem ToItem(
@@ -305,15 +292,18 @@ internal static partial class SearchEndpoint
             : StoryCategory.Parse(Text);
 
         /// <summary>Whether the item links its story: a file line with a numbered story link, or a GitHub item whose
-        /// number is not in <paramref name="repeated"/> and has a story text in memory.</summary>
-        public bool Linked(HashSet<int> repeated)
+        /// number is on one row of <paramref name="backlog"/> only (<see cref="GithubStories.OnlyRow"/>) and has a
+        /// story text in memory.</summary>
+        public bool Linked(Backlog backlog)
         {
             if (entry.Number is not int number)
             {
                 return false;
             }
 
-            return github is null ? entry.Story is not null : !repeated.Contains(number) && Text is not null;
+            return github is null
+                ? entry.Story is not null
+                : Text is not null && GithubStories.OnlyRow(backlog, number) is not null;
         }
     }
 
