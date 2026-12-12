@@ -40,8 +40,8 @@ public static class ChangeFingerprint
     /// <c>backlog/*.md</c> (<c>lstat</c> only, no git). With <paramref name="claims"/> each project's <c>claims</c> is over
     /// its claim state (memory only, no git), else over <see cref="ClaimState.None"/>. A project whose backlog is on
     /// GitHub (the <see cref="GithubBacklogWatcher"/> that <paramref name="claims"/> carries) stats no file: its
-    /// <c>backlog</c> is over its read state, version and error (<see cref="Github"/>), its <c>stories</c> a fixed
-    /// value.</summary>
+    /// <c>backlog</c> is over its read state, version and error (<see cref="Github"/>), its <c>stories</c> over its
+    /// story texts in memory (<see cref="GithubStories"/>).</summary>
     public static ChangesResponse Build(
         string factoryRoot, BacklogWorktree? worktree = null, ClaimWatcher? claims = null)
     {
@@ -53,7 +53,7 @@ public static class ChangeFingerprint
             {
                 projects[project.Name] = new ProjectChanges(
                     Github(github.State(project.Name)),
-                    Hash(new StringBuilder(GithubMarker)),
+                    GithubStories(github.State(project.Name)),
                     Claims(claims?.State(project.Name) ?? ClaimState.None));
                 continue;
             }
@@ -122,6 +122,15 @@ public static class ChangeFingerprint
     {
         StringBuilder text = new();
         text.Append(GithubMarker).Append('\0').Append(state.Print());
+        return Hash(text);
+    }
+
+    /// <summary>Over a GitHub backlog's story texts (<see cref="GithubStories.Print"/>): it changes exactly when an
+    /// item's story, or which items there are, does; loading and failed reads give one fixed value.</summary>
+    internal static string GithubStories(GithubBacklog state)
+    {
+        StringBuilder text = new();
+        text.Append(GithubMarker).Append('\0').Append(state.Stories.Print);
         return Hash(text);
     }
 

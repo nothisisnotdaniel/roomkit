@@ -107,8 +107,8 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   a new `[?]` backlog line.
 - GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has
   `"backlog": "github"` (exactly; never the `factory` row) reads its backlog through
-  `<FactoryRoot>/factory/tools/job.py backlog show --project P`, run with an argument list (no shell) in the
-  factory root by the interpreter in config key `FACTORY_PYTHON` (default `python3`, `python` on Windows). A
+  `<FactoryRoot>/factory/tools/job.py backlog show --project P --stories`, run with an argument list (no shell) in
+  the factory root by the interpreter in config key `FACTORY_PYTHON` (default `python3`, `python` on Windows). A
   missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file backlogs (and
   the factory's own) keep the file paths; job.py is never run for them. job.py runs with RoomKit's whole
   environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment are trusted operator
@@ -116,12 +116,17 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
     timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
     memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
-    `/api/changes` (`ChangeFingerprint.Build` through the `ClaimWatcher`'s `Github`) never read the project's
-    `backlog.md` or `backlog/`.
+    `/api/changes` (`ChangeFingerprint.Build` through the `ClaimWatcher`'s `Github`) and `/api/story` never read
+    the project's `backlog.md` or `backlog/`.
   - Row mapping: an item's `line` is its row index in Project order, and the stop line is a row at index `stop`
     (items at or after it move one down); `stopLine` = `stop`. `category` comes from the JSON, titles and jobs
-    are cleaned of control characters and capped, items have no story. `version` is the SHA-256 of the compact
-    `{"items":…,"stop":…}` (never `fetched`).
+    are cleaned of control characters and capped. Each item's `story` (issue text, untrusted) loses its Unicode
+    category C characters except `\n` and tab and is cut to `MaxStoryLength` (65537) characters; it is kept in
+    memory only, and an item's `Story` stays `null` (that is a file path). A `story` that is there and neither a
+    string nor `null` makes the read fail, as other bad fields do. `version` is the SHA-256 of the compact
+    `{"items":…,"stop":…}` without each item's `story` key (never `fetched`), so a story change alone keeps the
+    version and the `backlog` fingerprint; the project's `stories` fingerprint in `/api/changes` is over its story
+    texts and changes exactly then.
   - A read that exits non-zero, times out or prints JSON that does not parse makes the entry `readable: false`,
     `reason: "github_failed"`, with empty groups and `error` = job.py's last stderr line (control characters
     dropped, GitHub tokens and URL credentials masked as `***`, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
@@ -142,7 +147,13 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     line or a fixed text), which `edit.js` shows after its fixed text. When the `stop` of a two-call `place`
     fails, its exit sets the answer and the re-read still runs.
   - `approve`, `done`, `drop`, `add`, `capture`, `title`, `story`, `note` and `category` are `409
-    github_backlog` and run nothing; `/api/story` is `404` with `reason: "github_backlog"`.
+    github_backlog` and run nothing.
+  - `/api/story?project=P&number=N` answers from memory and never runs job.py: `200` with `project`, `number`,
+    `title`, `markdown` (the cleaned story), `blocks`, `storyVersion` (SHA-256 of its UTF-8 bytes) and
+    `category` when exactly one item #N has a story; `404` with `reason: "github_backlog"` when it has none; the
+    plain `404` for no such item, a duplicate number or a bad number; `503` `{"error":"unavailable","reason":
+    "loading"}` before the first read and `503` with `reason: "github_failed"` and `message` (the entry's error)
+    after a failed one. Hosts render the text, never as HTML.
   - Reading from an app: get `GithubBacklogReader` from the app's services (the module registers it).
     `State(project)` gives a `GithubBacklog` and `Snapshot()` a `GithubBacklogs` (`IsGithub(project)`,
     `State(project)` and `Read(folder)`, a `BacklogFile` with no bytes for a ready GitHub project, else the
@@ -152,8 +163,8 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     and `Version`, the same version `/api/backlogs` shows) or `Failed` (`Reason` `"github_failed"`, `Error` the
     same cleaned, masked line `/api/backlogs` shows); `Backlog`, `Version` and `Error` are `null` where they do
     not apply. A ready `Backlog` holds the items in its groups by mark, each with `Number`, `Mark`, the cleaned
-    `Title`, `Category`, its `After` dependencies and `Line` (its row index); `Story` is always `null`, as
-    `backlog show` prints none, and `Backlog.StopLine` is the JSON's `stop`.
+    `Title`, `Category`, its `After` dependencies and `Line` (its row index); `Story` is always `null` (it
+    is a file path; the text is served by `/api/story`), and `Backlog.StopLine` is the JSON's `stop`.
   - Faking job.py: the module registers the real `IJobPyRunner` before the app's `RoomServices` hook runs, and
     the watcher gets the last registration. An app (or its tests) that registers its own `IJobPyRunner` in that
     hook (`services.Services.AddSingleton<IJobPyRunner>(fake)`) has every `backlog show` and write go to it, and
