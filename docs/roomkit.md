@@ -127,6 +127,11 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     `{"items":…,"stop":…}` without each item's `story` key (never `fetched`), so a story change alone keeps the
     version and the `backlog` fingerprint; the project's `stories` fingerprint in `/api/changes` is over its story
     texts and changes exactly then.
+  - Search: `/api/search` matches a GitHub item's story text from that memory as it matches a file story
+    (`match: "story"` when the words are not all in the title or rest), and the `category` filter and result use
+    the JSON `category`, or the story text's `Category:` line when the JSON has none. An item has `story: true`
+    exactly when `/api/story` serves it (a number that is on one row only, with a story text), so `search.js`
+    links it; an item without a story text stays `story: false` and is found only by its number, title or rest.
   - A read that exits non-zero, times out or prints JSON that does not parse makes the entry `readable: false`,
     `reason: "github_failed"`, with empty groups and `error` = job.py's last stderr line (control characters
     dropped, GitHub tokens and URL credentials masked as `***`, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
