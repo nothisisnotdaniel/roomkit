@@ -1,0 +1,804 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace RoomKit.Tests;
+
+/// <summary>A project whose <c>projects.json</c> row says <c>"backlog": "github"</c> reads its backlog through
+/// <c>job.py backlog show</c> (<see cref="GithubBacklogWatcher"/>) and writes reorders and stop-line edits through
+/// job.py (<see cref="GithubChange"/>). Every test has its own temp root, the sample app with <see cref="FakeJobPy"/>
+/// and <see cref="FakeTime"/>; nothing runs python, gh or the network.</summary>
+public sealed class GithubBacklogTests : IDisposable
+{
+    private const string Project = "Gamma";
+
+    private const string GithubRows = "{\"Gamma\":{\"backlog\":\"github\"},\"factory\":{\"backlog\":\"github\"},\"Alpha\":{}}";
+
+    // Rows: 0 #10, 1 #11, 2 stop, 3 #12 [?], 4 #13, 5 #14.
+    private static readonly string Items =
+        Item(10, " ", "Ten") + "," + Item(11, " ", "Eleven") + "," + Item(12, "?", "Twelve") + ","
+        + Item(13, " ", "Thirteen") + "," + Item(14, " ", "Fourteen");
+
+    private readonly TempFactoryRoot root = new();
+
+    public GithubBacklogTests()
+    {
+        root.AddProject("Alpha", "- [ ] [#1](backlog/001-a.md) Alpha one\n- [h] Alpha task\n");
+        string gamma = root.AddProject(Project, "- [ ] [#99](backlog/099-local.md) Local only\n- [h] Local task\n");
+        TempFactoryRoot.AddStory(gamma, "099-local.md", "# Local only\n");
+        root.WriteProjectsJson(GithubRows);
+    }
+
+    public void Dispose()
+    {
+        root.Dispose();
+    }
+
+    [Fact]
+    public async Task Backlogs_ListTheShowJsonByRowWithItsVersionAndNoFile()
+    {
+        string items = Item(3, " ", "Third", "#1; Times#5", "bug") + "," + Item(1, "?", "First") + ","
+            + Item(4, "x", "Fourth", job: "620-x") + "," + Item(5, "h", "Fifth", category: "nonsense") + ","
+            + Item(2, " ", "Second");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(items, "1"));
+        HttpClient client = await Started(factory);
+
+        JsonElement gamma = await Entry(client, Project);
+
+        Assert.True(gamma.GetProperty("readable").GetBoolean());
+        Assert.Equal(1, gamma.GetProperty("stopLine").GetInt32());
+        Assert.Equal(Version(items, "1"), gamma.GetProperty("version").GetString());
+        Assert.Equal(["0:3:Third", "5:2:Second"], Rows(gamma, "open"));
+        Assert.Equal(["2:1:First"], Rows(gamma, "approval"));
+        Assert.Equal(["4:5:Fifth"], Rows(gamma, "user"));
+        Assert.Equal(["3:4:Fourth"], Rows(gamma, "done"));
+        JsonElement third = gamma.GetProperty("open")[0];
+        Assert.Equal("bug", third.GetProperty("category").GetString());
+        Assert.Equal(2, third.GetProperty("after").GetArrayLength());
+        Assert.Equal("→ 620-x", gamma.GetProperty("done")[0].GetProperty("rest").GetString());
+        Assert.Equal(JsonValueKind.Null, gamma.GetProperty("user")[0].GetProperty("category").ValueKind);
+        string all = gamma.GetRawText();
+        Assert.DoesNotContain("Local", all, StringComparison.Ordinal);
+
+        // Search, tasks, inbox and doctor read the same memory: no local line shows anywhere.
+        foreach (string route in new[] { "/api/tasks", "/api/inbox", "/api/search?q=Local", "/api/doctor" })
+        {
+            string body = await client.GetStringAsync(route);
+            Assert.DoesNotContain("Local", body, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Fifth", await client.GetStringAsync("/api/tasks"), StringComparison.Ordinal);
+        Assert.Contains("First", await client.GetStringAsync("/api/inbox"), StringComparison.Ordinal);
+        Assert.Contains("Third", await client.GetStringAsync("/api/search?q=Third"), StringComparison.Ordinal);
+        Assert.Equal(["backlog show --project Gamma"], factory.JobPy.Lines);
+    }
+
+    [Fact]
+    public async Task Version_DoesNotDependOnFetched()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        string fetched = "2026-01-01T00:00:00Z";
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(0, Json(Items, "2", fetched));
+        HttpClient client = await Started(factory);
+        string? first = (await Entry(client, Project)).GetProperty("version").GetString();
+
+        fetched = "2026-02-02T00:00:00Z";
+        await Tick(factory);
+
+        Assert.Equal(first, (await Entry(client, Project)).GetProperty("version").GetString());
+        Assert.Equal(2, factory.JobPy.Shows);
+    }
+
+    [Theory]
+    [InlineData(2, "", "Traceback\nerror: gh \u0007failed\n", "error: gh failed")]
+    [InlineData(5, "", "", "job.py backlog show exited with code 5")]
+    [InlineData(0, "{\"items\":[{\"number\":\"x\"}]}", "", "job.py backlog show printed no valid backlog JSON")]
+    [InlineData(0, "not json", "warn: slow\n", "warn: slow")]
+    public async Task FailedRead_IsAFailureWithTheCleanedError(int exit, string stdout, string stderr, string error)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(exit, stdout, stderr);
+        HttpClient client = await Started(factory);
+
+        await AssertFailed(client, error);
+    }
+
+    [Fact]
+    public async Task FailedRead_ErrorIsCappedAt300()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(2, "", new string('e', 500) + "\n");
+        HttpClient client = await Started(factory);
+
+        await AssertFailed(client, new string('e', 300));
+    }
+
+    [Theory]
+    [InlineData("error: bad credentials ghp_abcdefghij0123456789ABCDEFGHIJ012345", "error: bad credentials ***")]
+    [InlineData("fatal: github_pat_11ABCDEFG0123456789_abcdefghij rejected", "fatal: *** rejected")]
+    [InlineData("fatal: https://x-access-token:gho_secret0123@github.com/o/r.git failed",
+        "fatal: https://***@github.com/o/r.git failed")]
+    [InlineData("fatal: ghs_abcd\u0007efgh0123 denied", "fatal: *** denied")]
+    public void LastLine_MasksSecrets(string stderr, string expected)
+    {
+        Assert.Equal(expected, JobPy.LastLine("Traceback\n" + stderr + "\n"));
+    }
+
+    [Fact]
+    public void LastLine_MasksATokenTheCapWouldCut()
+    {
+        string stderr = new string('e', 290) + " ghp_abcdefghij0123456789ABCDEFGHIJ012345\n";
+
+        Assert.Equal(new string('e', 290) + " " + JobPy.Masked, JobPy.LastLine(stderr));
+    }
+
+    [Fact]
+    public void LastLine_KeepsTextWithoutSecrets()
+    {
+        const string Line = "error: gh api https://api.github.com/graphql: 502";
+
+        Assert.Equal(Line, JobPy.LastLine(Line + "\n"));
+    }
+
+    [Fact]
+    public async Task ShowPastItsTimeout_IsAFailure()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (_, token) => FakeJobPy.Hang(token);
+        HttpClient client = await factory.TokenClient();
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 1, "the first show");
+
+        Assert.Equal(GithubBacklog.LoadingReason, (await Entry(client, Project)).GetProperty("reason").GetString());
+        Assert.True(factory.Time.Fire(JobPy.ShowTimeout) >= 1);
+        await watcher.FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+
+        await AssertFailed(client, "job.py backlog show did not finish in time");
+    }
+
+    [Fact]
+    public async Task LoadingAndFailed_AreNeverAnEmptyReadableBacklog()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        TaskCompletionSource<JobPyResult> first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (_, _) => first.Task;
+        HttpClient client = await factory.TokenClient();
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 1, "the first show");
+
+        JsonElement loading = await Entry(client, Project);
+        Assert.False(loading.GetProperty("readable").GetBoolean());
+        Assert.Equal("loading", loading.GetProperty("reason").GetString());
+        await AssertSkipped(client);
+
+        first.SetResult(new JobPyResult(0, Json(Items, "2"), ""));
+        await watcher.FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+        Assert.True((await Entry(client, Project)).GetProperty("readable").GetBoolean());
+
+        // A later failure replaces the success.
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(2, "", "error: rate limited\n");
+        await Tick(factory);
+        await AssertFailed(client, "error: rate limited");
+        await AssertSkipped(client);
+    }
+
+    [Fact]
+    public async Task Show_RunsOncePer30sHoweverManyRequests()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+
+        for (int index = 0; index < 20; index++)
+        {
+            await client.GetStringAsync(index % 2 == 0 ? "/api/backlogs" : "/api/tasks");
+        }
+
+        factory.Time.Now += TimeSpan.FromSeconds(29);
+        await client.GetStringAsync("/api/inbox");
+        Assert.Equal(1, factory.JobPy.Shows);
+
+        factory.Time.Now += TimeSpan.FromSeconds(1);
+        await Tick(factory);
+        Assert.Equal(2, factory.JobPy.Shows);
+
+        // A write 5 s after the timer read: exactly one extra show, at once.
+        factory.Time.Now += TimeSpan.FromSeconds(5);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+        using HttpResponseMessage written = await Change(client, version, "top", 1);
+        Assert.Equal(HttpStatusCode.OK, written.StatusCode);
+        Assert.Equal(3, factory.JobPy.Shows);
+        Assert.Equal(["backlog move --project Gamma 11 --top"], factory.JobPy.Writes);
+    }
+
+    [Fact]
+    public async Task TwoWritesDuringARead_ShareOneQueuedReread()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        TaskCompletionSource<JobPyResult> held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments) && factory.JobPy.Shows == 2
+            ? held.Task
+            : FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, Json(Items, "2")) : FakeJobPy.Exit(0);
+        Assert.True(factory.Time.Fire(GithubBacklogWatcher.Interval) >= 1);
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 2, "the held show");
+
+        Task<HttpResponseMessage> one = Change(client, version, "top", 1);
+        Task<HttpResponseMessage> two = Change(client, version, "top", 4);
+        FakeJobPy.WaitUntil(() => watcher.WaitingAsks(Project) == 2, "two queued re-reads");
+        Assert.Equal(2, factory.JobPy.Shows);
+
+        held.SetResult(new JobPyResult(0, Json(Items, "2"), ""));
+        using HttpResponseMessage first = await one.WaitAsync(FakeUpdateHandler.WaitLimit);
+        using HttpResponseMessage second = await two.WaitAsync(FakeUpdateHandler.WaitLimit);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(3, factory.JobPy.Shows);
+        Assert.Equal(2, factory.JobPy.Writes.Count);
+    }
+
+    [Fact]
+    public async Task Changes_FollowTheVersionTheFailureAndTheError()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        string stdout = Json(Items, "2");
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(0, stdout);
+        await Started(factory);
+        ClaimWatcher claims = factory.Services.GetRequiredService<ClaimWatcher>();
+
+        string ready = Print(claims);
+        await Tick(factory);
+        Assert.Equal(ready, Print(claims));
+
+        stdout = Json(Items, "3");
+        await Tick(factory);
+        string moved = Print(claims);
+        Assert.NotEqual(ready, moved);
+
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(2, "", "error: one\n");
+        await Tick(factory);
+        string failed = Print(claims);
+        Assert.NotEqual(moved, failed);
+        await Tick(factory);
+        Assert.Equal(failed, Print(claims));
+
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(2, "", "error: two\n");
+        await Tick(factory);
+        Assert.NotEqual(failed, Print(claims));
+
+        // The file project's fingerprint never changes through the watcher.
+        ChangesResponse changes = ChangeFingerprint.Build(root.Path, null, claims);
+        Assert.Equal(ChangeFingerprint.Backlog(new ProjectFolder("Alpha", Path.Combine(root.Path, "Alpha"))),
+            changes.Projects["Alpha"].Backlog);
+    }
+
+    [Theory]
+    [InlineData("top", 1, null, null, "backlog move --project Gamma 11 --top")]
+    [InlineData("place", 4, 0, "before", "backlog move --project Gamma 13 --before 10")]
+    [InlineData("place", 0, 1, "after", "backlog move --project Gamma 10 --before 12")]
+    [InlineData("place", 0, 5, "after", "backlog move --project Gamma 10 --bottom")]
+    [InlineData("place", 0, 2, "after", "backlog move --project Gamma 10 --before 12")]
+    [InlineData("place", 5, 2, "after", "backlog move --project Gamma 14 --before 12")]
+    [InlineData("place", 4, 2, "before",
+        "backlog move --project Gamma 13 --before 12|backlog stop --project Gamma --after 13")]
+    [InlineData("stop_move", 2, 4, "before", "backlog stop --project Gamma --before 13")]
+    [InlineData("stop_move", 2, 0, "after", "backlog stop --project Gamma --after 10")]
+    [InlineData("stop_remove", 2, null, null, "unstop --project Gamma")]
+    public async Task Write_RunsTheJobPyCallsFromTheSnapshot(
+        string action, int line, int? target, string? where, string expected)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        int shows = 0;
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(Items, Interlocked.Increment(ref shows) == 1 ? "2" : "3"))
+            : FakeJobPy.Exit(0);
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, action, line, target, where);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.True(json.RootElement.GetProperty("committed").GetBoolean());
+        Assert.True(json.RootElement.GetProperty("pushed").GetBoolean());
+        Assert.Equal(Version(Items, "3"), json.RootElement.GetProperty("version").GetString());
+        Assert.Equal(expected.Split('|'), factory.JobPy.Writes);
+        Assert.Equal(2, factory.JobPy.Shows);
+    }
+
+    [Fact]
+    public async Task StopAdd_RunsStopAfterTheItem()
+    {
+        string items = Item(10, " ", "Ten") + "," + Item(11, " ", "Eleven");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, _) =>
+            FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, Json(items, "null")) : FakeJobPy.Exit(0);
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, "stop_add", 0);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["backlog stop --project Gamma --after 10"], factory.JobPy.Writes);
+    }
+
+    [Theory]
+    [InlineData("top", 3, null, null)] // a [?] item
+    [InlineData("top", 2, null, null)] // the stop line
+    [InlineData("stop_add", 0, null, null)] // there is a stop line already
+    [InlineData("stop_remove", 1, null, null)] // not the stop line
+    [InlineData("stop_move", 2, 3, "before")] // a [?] target
+    [InlineData("place", 3, 0, "before")] // [?] before [ ]
+    [InlineData("place", 0, 9, "before")] // no such row
+    public async Task Write_ThatDoesNotFitTheBacklog_IsInvalidAndRunsNothing(
+        string action, int line, int? target, string? where)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, action, line, target, where);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(factory.JobPy.Writes);
+        Assert.Equal(1, factory.JobPy.Shows);
+    }
+
+    [Fact]
+    public async Task Write_WithAnOldVersion_IsChangedAndRunsNothing()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+
+        using HttpResponseMessage response = await Change(client, Version(Items, "3"), "top", 1);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("changed", await ErrorOf(response));
+        Assert.Empty(factory.JobPy.Writes);
+    }
+
+    [Theory]
+    [InlineData(1, HttpStatusCode.Conflict, "refused")]
+    [InlineData(6, HttpStatusCode.Conflict, "changed")]
+    [InlineData(11, HttpStatusCode.Conflict, "changed")]
+    [InlineData(2, HttpStatusCode.BadGateway, "github_failed")]
+    [InlineData(-9, HttpStatusCode.BadGateway, "github_failed")]
+    public async Task FailedWrite_MapsItsExitAndShowsTheMessage(int exit, HttpStatusCode status, string error)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(Items, "2"))
+            : FakeJobPy.Exit(exit, "", "detail\nerror: item \u001b[31m#11 moved\n\n");
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, "top", 1);
+
+        Assert.Equal(status, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(error, json.RootElement.GetProperty("error").GetString());
+        Assert.Equal("error: item [31m#11 moved", json.RootElement.GetProperty("message").GetString());
+        Assert.Equal(1, factory.JobPy.Shows);
+    }
+
+    [Fact]
+    public async Task WritePastItsTimeout_IsGithubFailed()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, token) =>
+            FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, Json(Items, "2")) : FakeJobPy.Hang(token);
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        Task<HttpResponseMessage> pending = Change(client, version, "top", 1);
+        FakeJobPy.WaitUntil(() => factory.JobPy.Writes.Count == 1, "the write");
+        Assert.True(factory.Time.Fire(JobPy.WriteTimeout) >= 1);
+        using HttpResponseMessage response = await pending.WaitAsync(FakeUpdateHandler.WaitLimit);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("github_failed", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal("job.py did not finish in time.", json.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task PlaceBeforeTheStop_StopFails_StopSetsTheResponseAndTheRereadRuns()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        int shows = 0;
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(Items, Interlocked.Increment(ref shows) == 1 ? "2" : "3"))
+            : arguments[1] == "stop" ? FakeJobPy.Exit(2, "", "error: stop broke\n") : FakeJobPy.Exit(0);
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, "place", 4, 2, "before");
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("error: stop broke", json.RootElement.GetProperty("message").GetString());
+        Assert.Equal(
+            ["backlog move --project Gamma 13 --before 12", "backlog stop --project Gamma --after 13"],
+            factory.JobPy.Writes);
+        Assert.Equal(2, factory.JobPy.Shows);
+        Assert.Equal(Version(Items, "3"), (await Entry(client, Project)).GetProperty("version").GetString());
+    }
+
+    [Fact]
+    public async Task PlaceBeforeTheStop_MoveFails_StopDoesNotRun()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(Items, "2"))
+            : FakeJobPy.Exit(1, "", "error: refused\n");
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Change(client, version, "place", 4, 2, "before");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("refused", await ErrorOf(response));
+        Assert.Equal(["backlog move --project Gamma 13 --before 12"], factory.JobPy.Writes);
+        Assert.Equal(1, factory.JobPy.Shows);
+    }
+
+    public static TheoryData<string, string> BlockedActions => new()
+    {
+        { "approve", "\"line\":0" },
+        { "done", "\"line\":0" },
+        { "drop", "\"line\":0" },
+        { "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\"" },
+        { "capture", "\"text\":\"an idea\"" },
+        { "title", "\"line\":0,\"title\":\"New\"" },
+        { "story", "\"line\":0,\"storyVersion\":\"x\",\"markdown\":\"# New\\n\"" },
+        { "note", "\"line\":0,\"storyVersion\":\"x\",\"note\":\"a note\"" },
+        { "category", "\"line\":0,\"storyVersion\":\"x\",\"category\":\"bug\"" },
+    };
+
+    [Theory]
+    [MemberData(nameof(BlockedActions))]
+    public async Task OtherActions_AreGithubBacklogAndRunNothing(string action, string fields)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await client.PostAsync("/api/backlog/change", PushTestData.Json(
+            "{\"project\":\"Gamma\",\"version\":\"" + version + "\",\"action\":\"" + action + "\"," + fields + "}"));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("github_backlog", await ErrorOf(response));
+        Assert.Empty(factory.JobPy.Writes);
+        Assert.Contains("- [ ] [#99]", File.ReadAllText(Path.Combine(root.Path, Project, "backlog.md")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Story_OfAGithubProject_Is404GithubBacklog()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+
+        using HttpResponseMessage github = await client.GetAsync("/api/story?project=Gamma&number=99");
+        using HttpResponseMessage file = await client.GetAsync("/api/story?project=Alpha&number=7");
+
+        Assert.Equal(HttpStatusCode.NotFound, github.StatusCode);
+        Assert.Equal("{\"error\":\"not found\",\"reason\":\"github_backlog\"}", await github.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NotFound, file.StatusCode);
+        Assert.Equal(StoryEndpoint.NotFoundBody, await file.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not json")]
+    [InlineData("{\"Alpha\":{\"backlog\":\"files\"},\"factory\":{\"backlog\":\"github\"}}")]
+    public async Task FileProjects_NeverRunJobPy(string? projectsJson)
+    {
+        File.Delete(Path.Combine(root.Path, "factory", "projects.json"));
+        if (projectsJson is not null)
+        {
+            root.WriteProjectsJson(projectsJson);
+        }
+
+        await using SampleServerFactory factory = new(root.Path);
+        HttpClient client = await Started(factory);
+
+        foreach (string route in new[] { "/api/backlogs", "/api/tasks", "/api/inbox", "/api/search?q=Local", "/api/doctor" })
+        {
+            await client.GetStringAsync(route);
+        }
+
+        await Tick(factory);
+        JsonElement gamma = await Entry(client, Project);
+        Assert.True(gamma.GetProperty("readable").GetBoolean());
+        Assert.Equal("Local only", gamma.GetProperty("open")[0].GetProperty("title").GetString());
+        Assert.Empty(factory.JobPy.Calls);
+    }
+
+    [Fact]
+    public async Task FileProject_NextToAGithubProject_NeverRunsJobPy()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+        JsonElement alpha = await Entry(client, "Alpha");
+        string version = alpha.GetProperty("version").GetString()!;
+
+        // Not a git repo: the file path refuses as before, and job.py is not asked.
+        using HttpResponseMessage response = await client.PostAsync("/api/backlog/change", PushTestData.Json(
+            "{\"project\":\"Alpha\",\"version\":\"" + version + "\",\"action\":\"top\",\"line\":0}"));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("not_develop", await ErrorOf(response));
+        Assert.True(alpha.GetProperty("readable").GetBoolean());
+        Assert.DoesNotContain(factory.JobPy.Lines, line => line.Contains("Alpha", StringComparison.Ordinal)
+            || line.Contains("factory", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Rows_ReadOnlyGithubRowsAndNeverTheFactory()
+    {
+        Assert.Equal(["Gamma"], GithubBacklogRows.Read(root.Path).Order(StringComparer.Ordinal));
+        root.WriteProjectsJson("[1,2]");
+        Assert.Empty(GithubBacklogRows.Read(root.Path));
+        root.WriteProjectsJson("﻿{\"Gamma\":{\"backlog\":\"GitHub\"},\"Beta\":{\"backlog\":\"github\"}}");
+        Assert.Equal(["Beta"], GithubBacklogRows.Read(root.Path));
+    }
+
+    [Fact]
+    public async Task Reader_IsLoadingBeforeTheFirstRead()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        TaskCompletionSource<JobPyResult> first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (_, _) => first.Task;
+        await factory.TokenClient();
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 1, "the first show");
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Loading, state.State);
+        Assert.Equal("loading", state.Reason);
+        Assert.Null(state.Backlog);
+        Assert.Null(state.Version);
+        Assert.False(state.IsReady);
+        first.SetResult(new JobPyResult(0, Json(Items, "2"), ""));
+        await factory.Services.GetRequiredService<GithubBacklogWatcher>().FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+    }
+
+    [Fact]
+    public async Task Reader_GivesTheReadyBacklogWithTheEndpointsVersion()
+    {
+        string items = Item(3, " ", "Third\\u0007", "#1; Times#5", "bug") + "," + Item(1, "?", "First") + ","
+            + Item(5, "h", "Fifth") + "," + Item(2, " ", "Second");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(items, "1"));
+        HttpClient client = await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Ready, state.State);
+        Assert.True(state.IsReady);
+        Assert.Null(state.Reason);
+        Assert.Null(state.Error);
+        Assert.Equal((await Entry(client, Project)).GetProperty("version").GetString(), state.Version);
+        Assert.Equal(Version(items, "1"), state.Version);
+        Backlog backlog = Assert.IsType<Backlog>(state.Backlog);
+        Assert.Equal(1, backlog.StopLine);
+        Assert.Equal(["0:3: :Third", "4:2: :Second"], backlog.Open.Select(Row));
+        Assert.Equal(["2:1:?:First"], backlog.Approval.Select(Row));
+        Assert.Equal(["3:5:h:Fifth"], backlog.User.Select(Row));
+        Assert.Empty(backlog.Done);
+        BacklogEntry third = backlog.Open[0];
+        Assert.Equal("bug", third.Category);
+        Assert.Equal([new BacklogDependency(null, 1), new BacklogDependency("Times", 5)], third.After);
+        Assert.All(backlog.Open.Concat(backlog.Approval).Concat(backlog.User), entry => Assert.Null(entry.Story));
+    }
+
+    [Fact]
+    public async Task Reader_GivesTheFailureWithTheEndpointsError()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (_, _) => FakeJobPy.Exit(
+            2, "", "Traceback\nerror: gh \u0007failed ghp_abcdefghij0123456789ABCDEFGHIJ012345\n");
+        HttpClient client = await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklog state = reader.State(Project);
+
+        Assert.Equal(GithubReadState.Failed, state.State);
+        Assert.Equal("github_failed", state.Reason);
+        Assert.Null(state.Backlog);
+        Assert.Equal("error: gh failed ***", state.Error);
+        await AssertFailed(client, "error: gh failed ***");
+    }
+
+    [Fact]
+    public async Task ReaderSnapshot_TellsGithubFromFileProjectsAndReadsTheReadyBacklog()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        GithubBacklogs snapshot = reader.Snapshot();
+
+        Assert.True(snapshot.IsGithub(Project));
+        Assert.False(snapshot.IsGithub("Alpha"));
+        Assert.Equal(GithubReadState.Ready, snapshot.State(Project).State);
+        BacklogFile file = Assert.IsType<BacklogFile>(
+            snapshot.Read(new ProjectFolder(Project, Path.Combine(root.Path, Project))));
+        Assert.Equal(Version(Items, "2"), file.Version);
+        Assert.Empty(file.Bytes);
+        Assert.Equal([10, 11, 13, 14], file.Backlog.Open.Select(entry => entry.Number ?? 0));
+        BacklogFile alpha = Assert.IsType<BacklogFile>(
+            snapshot.Read(new ProjectFolder("Alpha", Path.Combine(root.Path, "Alpha"))));
+        Assert.Equal(1, alpha.Backlog.Open.Single().Number);
+    }
+
+    [Fact]
+    public async Task Reader_RunsNoJobPy()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+        Assert.Equal(1, factory.JobPy.Shows);
+
+        for (int index = 0; index < 50; index++)
+        {
+            Assert.True(reader.Snapshot().IsGithub(Project));
+            Assert.True(reader.State(Project).IsReady);
+        }
+
+        Assert.Equal(1, factory.JobPy.Shows);
+        await Tick(factory);
+        Assert.Equal(2, factory.JobPy.Shows);
+        for (int index = 0; index < 50; index++)
+        {
+            _ = reader.Snapshot();
+            _ = reader.State(Project);
+        }
+
+        Assert.Equal(2, factory.JobPy.Shows);
+        Assert.Equal(["backlog show --project Gamma", "backlog show --project Gamma"], factory.JobPy.Lines);
+    }
+
+    [Fact]
+    public async Task AppRegisteredRunner_GetsTheShowAndNoProcessStarts()
+    {
+        FakeJobPy own = new() { Respond = Show(Json(Items, "2")) };
+        await using SampleServerFactory factory = new(
+            root.Path, addServices: services => services.Services.AddSingleton<IJobPyRunner>(own));
+        await Started(factory);
+        FakeJobPy.WaitUntil(() => own.Shows == 1, "the app runner's show");
+
+        Assert.Equal(["backlog show --project Gamma"], own.Lines);
+        Assert.Empty(factory.JobPy.Calls);
+        Assert.Same(own, factory.Services.GetRequiredService<IJobPyRunner>());
+        Assert.True(factory.Services.GetRequiredService<GithubBacklogReader>().State(Project).IsReady);
+    }
+
+    private static string Row(BacklogEntry entry)
+    {
+        return entry.Line + ":" + entry.Number + ":" + entry.Mark + ":" + entry.Title;
+    }
+
+    private static string Item(
+        int number, string mark, string title, string? after = null, string? category = null, string? job = null)
+    {
+        StringBuilder text = new();
+        text.Append("{\"number\":").Append(number).Append(",\"mark\":\"").Append(mark).Append("\",\"title\":\"")
+            .Append(title).Append('"');
+        text.Append(",\"after\":").Append(after is null ? "null" : "\"" + after + "\"");
+        text.Append(",\"category\":").Append(category is null ? "null" : "\"" + category + "\"");
+        text.Append(",\"severity\":null");
+        text.Append(",\"job\":").Append(job is null ? "null" : "\"" + job + "\"");
+        text.Append(",\"issue\":").Append(100 + number).Append('}');
+        return text.ToString();
+    }
+
+    private static string Json(string items, string stop, string fetched = "2026-12-12T00:00:00Z")
+    {
+        return "{\"project\":\"Gamma\",\"fetched\":\"" + fetched + "\",\"items\":[" + items + "],\"stop\":" + stop + "}";
+    }
+
+    /// <summary>The expected version: SHA-256 of the compact <c>items</c> and <c>stop</c>.</summary>
+    private static string Version(string items, string stop)
+    {
+        return Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes("{\"items\":[" + items + "],\"stop\":" + stop + "}")));
+    }
+
+    private static Func<IReadOnlyList<string>, CancellationToken, Task<JobPyResult>> Show(string stdout)
+    {
+        return (arguments, _) => FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, stdout) : FakeJobPy.Exit(0);
+    }
+
+    /// <summary>Starts the app and waits for the watcher's first round.</summary>
+    private static async Task<HttpClient> Started(SampleServerFactory factory)
+    {
+        HttpClient client = await factory.TokenClient();
+        await factory.Services.GetRequiredService<GithubBacklogWatcher>().FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+        return client;
+    }
+
+    /// <summary>Fires the 30 s timers and waits for the round the watcher's started.</summary>
+    private static async Task Tick(SampleServerFactory factory)
+    {
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        // The timer callback stores the round it starts before Fire returns.
+        Assert.True(factory.Time.Fire(GithubBacklogWatcher.Interval) >= 1);
+        await watcher.LastRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+    }
+
+    private static async Task<JsonElement> Entry(HttpClient client, string name)
+    {
+        using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/backlogs"));
+        return json.RootElement.GetProperty("projects").EnumerateArray()
+            .Single(project => project.GetProperty("name").GetString() == name).Clone();
+    }
+
+    private static List<string> Rows(JsonElement project, string group)
+    {
+        return project.GetProperty(group).EnumerateArray()
+            .Select(entry => entry.GetProperty("line").GetInt32() + ":" + entry.GetProperty("number").GetInt32() + ":"
+                + entry.GetProperty("title").GetString())
+            .ToList();
+    }
+
+    private static async Task AssertFailed(HttpClient client, string error)
+    {
+        JsonElement gamma = await Entry(client, Project);
+        Assert.False(gamma.GetProperty("readable").GetBoolean());
+        Assert.Equal("github_failed", gamma.GetProperty("reason").GetString());
+        Assert.Equal(error, gamma.GetProperty("error").GetString());
+        foreach (string group in new[] { "open", "approval", "user", "done" })
+        {
+            Assert.Empty(gamma.GetProperty(group).EnumerateArray());
+        }
+    }
+
+    /// <summary>Tasks and inbox list the project as unreadable, and none of its items.</summary>
+    private static async Task AssertSkipped(HttpClient client)
+    {
+        foreach (string route in new[] { "/api/tasks", "/api/inbox" })
+        {
+            using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync(route));
+            Assert.Contains(Project, json.RootElement.GetProperty("unreadable").EnumerateArray().Select(name => name.GetString()));
+            Assert.DoesNotContain("Local", json.RootElement.GetRawText(), StringComparison.Ordinal);
+        }
+    }
+
+    private string Print(ClaimWatcher claims)
+    {
+        return ChangeFingerprint.Build(root.Path, null, claims).Projects[Project].Backlog;
+    }
+
+    private static Task<HttpResponseMessage> Change(
+        HttpClient client, string version, string action, int line, int? target = null, string? where = null)
+    {
+        string body = "{\"project\":\"Gamma\",\"version\":\"" + version + "\",\"action\":\"" + action + "\",\"line\":"
+            + line + (target is int at ? ",\"target\":" + at : "") + (where is null ? "" : ",\"where\":\"" + where + "\"")
+            + "}";
+        return client.PostAsync("/api/backlog/change", PushTestData.Json(body));
+    }
+
+    private static async Task<string?> ErrorOf(HttpResponseMessage response)
+    {
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return json.RootElement.GetProperty("error").GetString();
+    }
+}

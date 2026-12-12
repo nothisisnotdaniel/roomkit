@@ -22,7 +22,9 @@ internal sealed record SearchQuery(string Text, string? Mark, string? Project, s
 /// <summary><c>GET /api/search?q=&amp;mark=&amp;project=&amp;category=</c>: finds backlog items across every discovered project by
 /// number (<c>#N</c>, <c>Name#N</c>), by words in the title or rest, or else by words in the story (read only
 /// through <see cref="StoryReader.Read"/>, and only for an item that passes the filters and did not match on its
-/// title, or for its category: at most once per item). Read-only; <c>q</c> is only compared as text, never used as a path, pattern or log value.</summary>
+/// title, or for its category: at most once per item). A GitHub backlog comes from the
+/// <see cref="GithubBacklogWatcher"/>'s memory: its items have no story, so only their number, title and rest match,
+/// and their category is the JSON's. Read-only; <c>q</c> is only compared as text, never used as a path, pattern or log value.</summary>
 internal static partial class SearchEndpoint
 {
     public const string Route = "/api/search";
@@ -51,17 +53,18 @@ internal static partial class SearchEndpoint
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
-            FactoryRoot root, BacklogWorktree worktree, HttpContext context) =>
+            FactoryRoot root, BacklogWorktree worktree, GithubBacklogWatcher github, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
+            GithubBacklogs githubBacklogs = github.Snapshot();
             SearchQuery? query = Check(context.Request.Query, projects);
             if (query is null)
             {
                 return Results.Content(InvalidBody, "application/json", statusCode: StatusCodes.Status400BadRequest);
             }
 
-            return Results.Json(Build(await BacklogSource.ForAll(projects, worktree), query));
+            return Results.Json(Build(await BacklogSource.ForAll(projects, worktree, githubBacklogs), query, githubBacklogs));
         });
     }
 
@@ -106,8 +109,9 @@ internal static partial class SearchEndpoint
         return new SearchQuery(text.Trim(), mark, project, category);
     }
 
-    public static SearchResponse Build(IReadOnlyList<ProjectFolder> projects, SearchQuery query)
+    public static SearchResponse Build(IReadOnlyList<ProjectFolder> projects, SearchQuery query, GithubBacklogs? github = null)
     {
+        GithubBacklogs backlogs = github ?? GithubBacklogs.None;
         List<string> unreadable = [];
         List<(SearchItem Item, StoryText Story)> numbers = [];
         List<(SearchItem Item, StoryText Story)> titles = [];
@@ -126,13 +130,14 @@ internal static partial class SearchEndpoint
 
         foreach (ProjectFolder project in projects)
         {
-            BacklogFile? file = BacklogReader.ReadFile(project);
+            BacklogFile? file = backlogs.Read(project);
             if (file is null)
             {
                 unreadable.Add(project.Name);
                 continue;
             }
 
+            bool fromJson = backlogs.IsGithub(project.Name);
             if ((empty && !hasFilter)
                 || (query.Project is not null && !string.Equals(project.Name, query.Project, StringComparison.Ordinal))
                 || (number?.Project is not null
@@ -151,7 +156,7 @@ internal static partial class SearchEndpoint
 
                 // The story is read at most once per item, and only when needed: for the category filter, the story
                 // match or a returned item's category.
-                StoryText story = new(project, entry);
+                StoryText story = new(project, entry, fromJson);
                 if (query.Category is not null && !string.Equals(story.Category, query.Category, StringComparison.Ordinal))
                 {
                     continue;
@@ -251,10 +256,13 @@ internal static partial class SearchEndpoint
 
         private string? text;
 
-        public StoryText(ProjectFolder project, BacklogEntry entry)
+        private readonly bool fromJson;
+
+        public StoryText(ProjectFolder project, BacklogEntry entry, bool fromJson)
         {
             this.project = project;
             this.entry = entry;
+            this.fromJson = fromJson;
         }
 
         public string? Text
@@ -264,14 +272,15 @@ internal static partial class SearchEndpoint
                 if (!read)
                 {
                     read = true;
-                    text = entry.Number is null || entry.Story is null ? null : StoryReader.Read(project, entry);
+                    text = fromJson || entry.Number is null || entry.Story is null ? null : StoryReader.Read(project, entry);
                 }
 
                 return text;
             }
         }
 
-        public string? Category => StoryCategory.Parse(Text);
+        /// <summary>The story's category; for a GitHub item the category of its JSON.</summary>
+        public string? Category => fromJson ? entry.Category : StoryCategory.Parse(Text);
     }
 
     [GeneratedRegex(@"\A[ \t]*(?<name>[^\s#]*)[ \t]*#[ \t]*(?<number>[0-9]{1,9})[ \t]*\z", RegexOptions.CultureInvariant)]

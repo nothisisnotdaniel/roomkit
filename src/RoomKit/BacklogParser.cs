@@ -142,23 +142,29 @@ internal static partial class BacklogParser
         }
 
         Match body = Body().Match(link.Groups["body"].Value);
-        List<BacklogDependency> after = [];
-        if (body.Groups["after"].Success)
-        {
-            foreach (string part in body.Groups["after"].Value.Split(';'))
-            {
-                Match dependency = Dependency().Match(part.Trim());
-                if (dependency.Success && TryParseNumber(dependency.Groups["number"].Value, out int dependencyNumber))
-                {
-                    string project = dependency.Groups["project"].Value;
-                    after.Add(new BacklogDependency(project.Length == 0 ? null : project, dependencyNumber));
-                }
-            }
-        }
+        List<BacklogDependency> after = body.Groups["after"].Success ? ParseAfter(body.Groups["after"].Value) : [];
 
         string rest = body.Groups["rest"].Success ? body.Groups["rest"].Value : "";
         string title = body.Groups["title"].Value.Trim();
         return new BacklogEntry(title, rest, number, mark, link.Groups["target"].Value, after);
+    }
+
+    /// <summary>The dependencies of an <c>(after: …)</c> value (<c>#3; Times#5</c>): each <c>;</c>-separated part
+    /// that is <c>#N</c> or <c>Project#N</c>, in order; other parts are ignored.</summary>
+    public static List<BacklogDependency> ParseAfter(string value)
+    {
+        List<BacklogDependency> after = [];
+        foreach (string part in value.Split(';'))
+        {
+            Match dependency = Dependency().Match(part.Trim());
+            if (dependency.Success && TryParseNumber(dependency.Groups["number"].Value, out int dependencyNumber))
+            {
+                string project = dependency.Groups["project"].Value;
+                after.Add(new BacklogDependency(project.Length == 0 ? null : project, dependencyNumber));
+            }
+        }
+
+        return after;
     }
 
     /// <summary>The text after the mark of a numbered line with its title replaced by <paramref name="title"/>; the

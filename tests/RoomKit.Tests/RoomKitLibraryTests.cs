@@ -60,6 +60,32 @@ public sealed class RoomKitLibraryTests
     }
 
     [Fact]
+    public void GithubBacklogReadAndRunnerSeam_ArePublicAndTheWatcherIsNot()
+    {
+        Type[] types = typeof(RoomKitApp).Assembly.GetExportedTypes();
+        foreach (Type type in new[]
+        {
+            typeof(GithubReadState), typeof(GithubBacklog), typeof(GithubBacklogs), typeof(GithubBacklogReader),
+            typeof(IJobPyRunner), typeof(JobPyResult),
+        })
+        {
+            Assert.Contains(type, types);
+        }
+
+        foreach (Type type in new[]
+        {
+            typeof(GithubBacklogWatcher), typeof(JobPy), typeof(ProcessJobPyRunner), typeof(GithubBacklogRows),
+        })
+        {
+            Assert.DoesNotContain(type, types);
+        }
+
+        Assert.Empty(typeof(GithubBacklogReader).GetConstructors());
+        Assert.Empty(typeof(GithubBacklogs).GetConstructors());
+        Assert.Null(typeof(GithubBacklog).GetMethod("Print"));
+    }
+
+    [Fact]
     public void Docs_HaveTheSectionsAndNameEveryPublicType()
     {
         string docs = File.ReadAllText(Path.Combine(RepoCopy.RepoFolder(), "docs", "roomkit.md"));

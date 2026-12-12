@@ -55,6 +55,7 @@ The temp folder must be outside any git repo, so the releases find no repo.
 | `job_states`, `job_folders`, `read_job_state` | `WeekResolver.JobStates`, `ReadJobState` (the root's `WeekJobFiles` folder only; the cases use `factory/jobs` and `state.json`) |
 | `ITEM`, `REF`, `AFTER`, `DEP`, `DONE_BY`, `DEVELOP_TAG`, `ACTIVE`, `state.WAIT` | `WeekResolver` regexes and constants |
 
-By choice, unlike job.py (see "Weekly plans" in `docs/roomkit.md`): a GitHub backlog row counts as no backlog, jobs
-only in the records clone are not read, refs and prerequisites take ASCII digits only, and a last tag outside
-`^v[0-9A-Za-z._+-]{0,100}$` gives `missing`.
+By choice, unlike job.py (see "Weekly plans" in `docs/roomkit.md`): a GitHub backlog row counts as no backlog, jobs only
+in the records clone are not read, refs and prerequisites take ASCII digits only, a last tag outside
+`^v[0-9A-Za-z._+-]{0,100}$` gives `missing`, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse
+point) is no project.

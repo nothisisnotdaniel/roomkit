@@ -27,4 +27,5 @@ Each story has one `Category: <name>` line after its story sentence, one of: fea
 - [ ] [#19](backlog/019-close-the-tag-window-before-gh.md) Close the tag window before gh release create
 - [ ] [#20](backlog/020-hook-that-tells-a-page-the.md) Hook that tells a page the backlog or weekly plan changed
 - [x] [#21](backlog/021-weekly-plan-resolver-in-roomkit.md) Weekly plan resolver in RoomKit → 554-weekly-plan-resolver.410d47113706488c9dd87adcea36b668
-- [ ] [#22](backlog/022-skip-linked-project-folders-in-the.md) Skip linked project folders in the week resolver
+- [x] [#22](backlog/022-skip-linked-project-folders-in-the.md) Skip linked project folders in the week resolver → 564-skip-linked-project-folders.9c9002da5385471ca1c774c62a5f5dcc
+- [?] [#23](backlog/023-cancellation-token-for-the-week-plan.md) Cancellation token for the week plan reader

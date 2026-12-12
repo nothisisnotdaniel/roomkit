@@ -48,13 +48,15 @@ internal sealed record FileChange(string RelativePath, string FullPath, byte[]? 
 /// <c>origin</c>).</summary>
 internal sealed record ChangeTarget(ProjectFolder Folder, string Repo, string Prefix, bool OnDevelop);
 
-/// <summary>What a change writes and commits, or the refusal (<c>Error</c> with its status).</summary>
+/// <summary>What a change writes and commits, or the refusal (<c>Error</c> with its status, and for
+/// <c>waited_on</c> the <c>Waiting</c> item numbers).</summary>
 internal sealed record ChangePlan(
     IReadOnlyList<FileChange> Files,
     string Message,
     byte[] BacklogBytes,
     int Status = StatusCodes.Status200OK,
-    string? Error = null)
+    string? Error = null,
+    IReadOnlyList<int>? Waiting = null)
 {
     public static ChangePlan Refused(int status, string error)
     {
@@ -66,7 +68,7 @@ internal sealed record ChangePlan(
 /// files), committed on <c>develop</c> and pushed when there is an <c>origin</c>, or, while a job has the checkout on
 /// another branch, committed on the local <c>backlog</c> branch in the server's <see cref="BacklogWorktree"/>. The
 /// project is matched against <see cref="ProjectFinder"/>; every path comes from the backlog line, never from the
-/// request.</summary>
+/// request. A project whose backlog is on GitHub goes through <see cref="GithubChange"/> instead.</summary>
 internal static class BacklogChangeEndpoint
 {
     public const string Route = "/api/backlog/change";
@@ -97,6 +99,15 @@ internal static class BacklogChangeEndpoint
     /// (<c>(after: #N)</c>).</summary>
     public const string WaitedOn = "waited_on";
 
+    /// <summary>job.py refused a GitHub backlog write (exit 1).</summary>
+    public const string Refused = "refused";
+
+    /// <summary>A GitHub backlog write or its read failed (any exit but 0, 1, 6 and 11, or the timeout).</summary>
+    public const string GithubFailed = "github_failed";
+
+    /// <summary>An action a GitHub backlog does not take here.</summary>
+    public const string GithubBacklog = "github_backlog";
+
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
     {
         "project", "version", "action", "line", "where", "title", "what", "why", "story", "storyVersion", "markdown", "note",
@@ -113,6 +124,7 @@ internal static class BacklogChangeEndpoint
             BacklogWorktree worktree,
             FactoryBacklog factory,
             TimeProvider time,
+            GithubBacklogWatcher github,
             HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -132,6 +144,12 @@ internal static class BacklogChangeEndpoint
             if (request is null || (project is null && !isFactory))
             {
                 return Error(StatusCodes.Status400BadRequest, Invalid);
+            }
+
+            GithubBacklogs githubBacklogs = github.Snapshot();
+            if (!isFactory && githubBacklogs.IsGithub(project!.Name))
+            {
+                return await GithubChange.Change(github, writeLock, request, context.RequestAborted);
             }
 
             await writeLock.Gate.WaitAsync(context.RequestAborted);
@@ -251,7 +269,9 @@ internal static class BacklogChangeEndpoint
         ChangePlan plan = Plan(project, request, text, file, today);
         if (plan.Error is not null)
         {
-            return Error(plan.Status, plan.Error);
+            return plan.Waiting is null
+                ? Error(plan.Status, plan.Error)
+                : WaitingError(plan.Status, plan.Error, plan.Waiting);
         }
 
         List<FileChange> applied = [];
@@ -404,7 +424,10 @@ internal static class BacklogChangeEndpoint
 
         if (BacklogEditor.WaitedOn(text, line, project.Name))
         {
-            return ChangePlan.Refused(StatusCodes.Status409Conflict, WaitedOn);
+            return ChangePlan.Refused(StatusCodes.Status409Conflict, WaitedOn) with
+            {
+                Waiting = BacklogEditor.WaitingItems(text, line, project.Name),
+            };
         }
 
         byte[] bytes = edit.Text.ToBytes();
@@ -954,8 +977,231 @@ internal static class BacklogChangeEndpoint
         return ChangePlan.Refused(StatusCodes.Status400BadRequest, Invalid);
     }
 
-    private static IResult Error(int status, string error)
+    internal static IResult Error(int status, string error)
     {
         return Results.Content("{\"error\":\"" + error + "\"}", "application/json", statusCode: status);
     }
+
+    /// <summary>A refusal that names the waiting item numbers: <c>{"error":"…","waiting":[5,7]}</c>.</summary>
+    private static IResult WaitingError(int status, string error, IReadOnlyList<int> waiting)
+    {
+        string numbers = string.Join(",", waiting.Select(number => number.ToString(CultureInfo.InvariantCulture)));
+        return Results.Content(
+            "{\"error\":\"" + error + "\",\"waiting\":[" + numbers + "]}", "application/json", statusCode: status);
+    }
 }
+
+/// <summary>A change of a GitHub backlog (<see cref="GithubBacklogRows"/>): the reorders and stop-line edits run
+/// <c>job.py</c> (<see cref="GithubBacklogWatcher.Write"/>), every other action is <c>409 github_backlog</c>. The
+/// request's <c>version</c> must equal the watcher's (else <c>409 changed</c>, nothing run); every job.py argument
+/// comes from the item numbers in that backlog, never from request text. The <see cref="BacklogWriteLock"/> is held
+/// for the check and the calls only; the re-read after them runs outside it, so re-reads asked for together
+/// merge.</summary>
+internal static class GithubChange
+{
+    private static readonly HashSet<string> Writes = new(StringComparer.Ordinal)
+    {
+        "top", "place", "stop_add", "stop_move", "stop_remove",
+    };
+
+    /// <summary>The exit of a write job.py refused (<c>409 refused</c>).</summary>
+    public const int RefusedExit = 1;
+
+    /// <summary>The exits that mean the backlog changed under the write (<c>409 changed</c>).</summary>
+    public static readonly IReadOnlySet<int> ChangedExits = new HashSet<int> { 6, 11 };
+
+    public static async Task<IResult> Change(
+        GithubBacklogWatcher github, BacklogWriteLock writeLock, BacklogChangeRequest request, CancellationToken aborted)
+    {
+        if (!Writes.Contains(request.Action))
+        {
+            return Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.GithubBacklog,
+                "This backlog is on GitHub and can't be changed here yet.");
+        }
+
+        IResult? failure = null;
+        bool reread = false;
+        await writeLock.Gate.WaitAsync(aborted);
+        try
+        {
+            GithubBacklog state = github.State(request.Project);
+            if (!state.IsReady || !string.Equals(state.Version, request.Version, StringComparison.Ordinal))
+            {
+                return Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.Changed,
+                    "The backlog changed; reload it.");
+            }
+
+            IReadOnlyList<IReadOnlyList<string>>? calls = Plan(request.Project, request, state.Backlog!);
+            if (calls is null)
+            {
+                return BacklogChangeEndpoint.Error(StatusCodes.Status400BadRequest, BacklogChangeEndpoint.Invalid);
+            }
+
+            for (int index = 0; index < calls.Count; index++)
+            {
+                JobPyResult result = await github.Write(calls[index]);
+                if (result.ExitCode != 0 || result.TimedOut)
+                {
+                    failure = Failure(result);
+                    break;
+                }
+
+                reread = true;
+            }
+        }
+        finally
+        {
+            writeLock.Gate.Release();
+        }
+
+        if (reread)
+        {
+            await github.Reread(request.Project);
+        }
+
+        if (failure is not null)
+        {
+            return failure;
+        }
+
+        GithubBacklog after = github.State(request.Project);
+        return Results.Json(after.IsReady
+            ? new BacklogChangeResponse(true, true, after.Version!, null)
+            : new BacklogChangeResponse(true, true, "", BacklogChangeEndpoint.GithubFailed));
+    }
+
+    /// <summary>The job.py calls of a reorder or stop-line edit, in order, or <c>null</c> when the request does not fit
+    /// the backlog (the same checks as <see cref="BacklogEditor"/>: <c>line</c> and <c>target</c> are row indexes,
+    /// the stop line a row at <see cref="Backlog.StopLine"/>).</summary>
+    public static IReadOnlyList<IReadOnlyList<string>>? Plan(string project, BacklogChangeRequest request, Backlog backlog)
+    {
+        List<BacklogEntry> rows = [.. backlog.All.OrderBy(entry => entry.Line)];
+        int? stop = backlog.StopLine;
+        BacklogEntry? item = At(rows, request.Line);
+        switch (request.Action)
+        {
+            case "top":
+                return item is { Mark: " " }
+                    ? [Move(project, item, "--top")]
+                    : null;
+            case "place":
+                return Place(project, request, rows, stop, item);
+            case "stop_add":
+                return item is { Mark: " " } && stop is null
+                    ? [Stop(project, "--after", item)]
+                    : null;
+            case "stop_move":
+            {
+                BacklogEntry? target = At(rows, request.Target);
+                return stop is not null && request.Line == stop && target is { Mark: " " } && request.Before is bool before
+                    ? [Stop(project, before ? "--before" : "--after", target)]
+                    : null;
+            }
+
+            case "stop_remove":
+                return stop is not null && request.Line == stop
+                    ? [["unstop", "--project", project]]
+                    : null;
+            default:
+                return null;
+        }
+    }
+
+    private static IReadOnlyList<IReadOnlyList<string>>? Place(
+        string project, BacklogChangeRequest request, List<BacklogEntry> rows, int? stop, BacklogEntry? item)
+    {
+        if (item is null || item.Mark is not (" " or "?") || request.Target is not int target
+            || request.Before is not bool before || target == item.Line)
+        {
+            return null;
+        }
+
+        // The rows without the moved item: "after X" is "before the next of these".
+        List<BacklogEntry> others = [.. rows.Where(entry => entry.Line != item.Line)];
+        if (item.Mark == " " && target == stop)
+        {
+            IReadOnlyList<string> move = BeforeFirstFrom(project, item, others, stop.Value);
+            return before ? [move, Stop(project, "--after", item)] : [move];
+        }
+
+        BacklogEntry? anchor = At(rows, target);
+        if (anchor is null || anchor.Mark != item.Mark)
+        {
+            return null;
+        }
+
+        return before
+            ? [Move(project, item, "--before", anchor)]
+            : [BeforeFirstFrom(project, item, others, anchor.Line + 1)];
+    }
+
+    /// <summary>Moves <paramref name="item"/> before the first of <paramref name="others"/> at row
+    /// <paramref name="from"/> or later, or to the bottom when there is none.</summary>
+    private static IReadOnlyList<string> BeforeFirstFrom(
+        string project, BacklogEntry item, List<BacklogEntry> others, int from)
+    {
+        BacklogEntry? next = others.FirstOrDefault(entry => entry.Line >= from);
+        return next is null ? Move(project, item, "--bottom") : Move(project, item, "--before", next);
+    }
+
+    private static BacklogEntry? At(List<BacklogEntry> rows, int? line)
+    {
+        return line is int index ? rows.FirstOrDefault(entry => entry.Line == index) : null;
+    }
+
+    private static IReadOnlyList<string> Move(string project, BacklogEntry item, string where, BacklogEntry? anchor = null)
+    {
+        List<string> arguments = ["backlog", "move", "--project", project, Number(item), where];
+        if (anchor is not null)
+        {
+            arguments.Add(Number(anchor));
+        }
+
+        return arguments;
+    }
+
+    private static IReadOnlyList<string> Stop(string project, string where, BacklogEntry item)
+    {
+        return ["backlog", "stop", "--project", project, where, Number(item)];
+    }
+
+    private static string Number(BacklogEntry entry)
+    {
+        return entry.Number!.Value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A failed write's response: exit 1 <c>409 refused</c>, exit 6 or 11 <c>409 changed</c>, anything else
+    /// or the timeout <c>502 github_failed</c>; the <c>message</c> is the last stderr line
+    /// (<see cref="JobPy.LastLine"/>), or a fixed text when there is none.</summary>
+    public static IResult Failure(JobPyResult result)
+    {
+        string message = JobPy.LastLine(result.Stderr);
+        if (result.TimedOut)
+        {
+            return Error(StatusCodes.Status502BadGateway, BacklogChangeEndpoint.GithubFailed,
+                message.Length > 0 ? message : "job.py did not finish in time.");
+        }
+
+        if (message.Length == 0)
+        {
+            message = "job.py exited with code " + result.ExitCode.ToString(CultureInfo.InvariantCulture) + ".";
+        }
+
+        if (result.ExitCode == RefusedExit)
+        {
+            return Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.Refused, message);
+        }
+
+        return ChangedExits.Contains(result.ExitCode)
+            ? Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.Changed, message)
+            : Error(StatusCodes.Status502BadGateway, BacklogChangeEndpoint.GithubFailed, message);
+    }
+
+    private static IResult Error(int status, string error, string message)
+    {
+        return Results.Json(new GithubChangeError(error, message), statusCode: status);
+    }
+}
+
+/// <summary>A GitHub backlog change's refusal: the error code and a cleaned, capped message.</summary>
+internal sealed record GithubChangeError(string Error, string Message);

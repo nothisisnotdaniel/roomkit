@@ -55,8 +55,12 @@ internal static partial class DoctorCheck
 
     private static string JobsPrefix => RoomContext.Jobs.JobsFolderPath + "/";
 
-    public static async Task<DoctorReport> Build(string factoryRoot, DateTimeOffset now)
+    /// <summary>The report. A project whose backlog is on GitHub (<paramref name="github"/>) has no
+    /// <c>backlog.md</c> or story files to check: it is unreadable while its read is loading or failed, and otherwise
+    /// only its merged branches are checked.</summary>
+    public static async Task<DoctorReport> Build(string factoryRoot, DateTimeOffset now, GithubBacklogs? github = null)
     {
+        GithubBacklogs backlogs = github ?? GithubBacklogs.None;
         IReadOnlyList<RoomJob> jobs = RoomContext.Jobs.ReadAll(factoryRoot);
         Dictionary<string, RoomJob> byId = new(StringComparer.Ordinal);
         foreach (RoomJob job in jobs)
@@ -77,7 +81,8 @@ internal static partial class DoctorCheck
         projects.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         foreach (ProjectFolder project in projects)
         {
-            Backlog? backlog = BacklogReader.Read(project);
+            bool fromJson = backlogs.IsGithub(project.Name);
+            Backlog? backlog = fromJson ? backlogs.State(project.Name).Backlog : BacklogReader.Read(project);
             if (backlog is null)
             {
                 unreadable.Add(project.Name);
@@ -92,7 +97,10 @@ internal static partial class DoctorCheck
             }
 
             branches.AddRange(merged);
-            stories.AddRange(Stories(project, backlog));
+            if (!fromJson)
+            {
+                stories.AddRange(Stories(project, backlog));
+            }
         }
 
         return new DoctorReport(Stuck(jobs, now), uncommitted ?? [], branches, stories, unreadable.ToList());

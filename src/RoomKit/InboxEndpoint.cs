@@ -16,12 +16,14 @@ internal sealed record InboxItem(
     string? Job);
 
 /// <summary>The <c>GET /api/inbox</c> response: every waiting proposal and the names of the projects whose
-/// <c>backlog.md</c> can't be read.</summary>
+/// <c>backlog.md</c> can't be read (or whose GitHub backlog is loading or failed).</summary>
 internal sealed record InboxResponse(IReadOnlyList<InboxItem> Items, IReadOnlyList<string> Unreadable);
 
 /// <summary><c>GET /api/inbox</c>: every <c>[?]</c> line of every discovered project, proposals with a known job
 /// first (oldest job number first), then the rest; ties by project name (ordinal), then line. Read-only, no route
-/// parameters. Paths come only from <see cref="ProjectFinder"/> and the backlog line (<see cref="StoryReader"/>).</summary>
+/// parameters. Paths come only from <see cref="ProjectFinder"/> and the backlog line (<see cref="StoryReader"/>). A
+/// GitHub backlog comes from the <see cref="GithubBacklogWatcher"/>'s memory; its items have no story, so no
+/// <c>Job</c>.</summary>
 internal static partial class InboxEndpoint
 {
     public const string Route = "/api/inbox";
@@ -36,21 +38,24 @@ internal static partial class InboxEndpoint
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
-            FactoryRoot root, BacklogWorktree worktree, HttpContext context) =>
+            FactoryRoot root, BacklogWorktree worktree, GithubBacklogWatcher github, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(Build(await BacklogSource.ForAll(ProjectFinder.Find(root.Path), worktree)));
+            GithubBacklogs githubBacklogs = github.Snapshot();
+            return Results.Json(Build(
+                await BacklogSource.ForAll(ProjectFinder.Find(root.Path), worktree, githubBacklogs), githubBacklogs));
         });
     }
 
     /// <summary>The response from each project's backlog source folder (<see cref="BacklogSource"/>).</summary>
-    public static InboxResponse Build(IReadOnlyList<ProjectFolder> sources)
+    public static InboxResponse Build(IReadOnlyList<ProjectFolder> sources, GithubBacklogs? github = null)
     {
+        GithubBacklogs backlogs = github ?? GithubBacklogs.None;
         List<InboxItem> items = [];
         List<string> unreadable = [];
         foreach (ProjectFolder project in sources)
         {
-            BacklogFile? file = BacklogReader.ReadFile(project);
+            BacklogFile? file = backlogs.Read(project);
             if (file is null)
             {
                 unreadable.Add(project.Name);

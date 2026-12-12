@@ -32,16 +32,32 @@ public static class ChangeFingerprint
 
     public const string StoryExtension = ".md";
 
+    /// <summary>Starts the text of a GitHub project's fingerprints, so none equals a file project's.</summary>
+    public const string GithubMarker = "github";
+
     /// <summary>Every fingerprint. With a <paramref name="worktree"/> whose folder exists for a project, that
     /// project's <c>backlog</c> and <c>stories</c> also cover the worktree's <c>backlog.md</c> and
     /// <c>backlog/*.md</c> (<c>lstat</c> only, no git). With <paramref name="claims"/> each project's <c>claims</c> is over
-    /// its claim state (memory only, no git), else over <see cref="ClaimState.None"/>.</summary>
+    /// its claim state (memory only, no git), else over <see cref="ClaimState.None"/>. A project whose backlog is on
+    /// GitHub (the <see cref="GithubBacklogWatcher"/> that <paramref name="claims"/> carries) stats no file: its
+    /// <c>backlog</c> is over its read state, version and error (<see cref="Github"/>), its <c>stories</c> a fixed
+    /// value.</summary>
     public static ChangesResponse Build(
         string factoryRoot, BacklogWorktree? worktree = null, ClaimWatcher? claims = null)
     {
+        GithubBacklogs github = claims?.Github?.Snapshot() ?? GithubBacklogs.None;
         Dictionary<string, ProjectChanges> projects = new(StringComparer.Ordinal);
         foreach (ProjectFolder project in ProjectFinder.Find(factoryRoot))
         {
+            if (github.IsGithub(project.Name))
+            {
+                projects[project.Name] = new ProjectChanges(
+                    Github(github.State(project.Name)),
+                    Hash(new StringBuilder(GithubMarker)),
+                    Claims(claims?.State(project.Name) ?? ClaimState.None));
+                continue;
+            }
+
             ProjectFolder? copy = worktree is not null && worktree.Exists(project)
                 ? new ProjectFolder(project.Name, worktree.PathFor(project))
                 : null;
@@ -97,6 +113,15 @@ public static class ChangeFingerprint
             text.Append('\0').Append(checkedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        return Hash(text);
+    }
+
+    /// <summary>Over a GitHub backlog's read state (<see cref="GithubBacklog.Print"/>): it changes exactly when the
+    /// version, the failure state or the error text does.</summary>
+    internal static string Github(GithubBacklog state)
+    {
+        StringBuilder text = new();
+        text.Append(GithubMarker).Append('\0').Append(state.Print());
         return Hash(text);
     }
 
