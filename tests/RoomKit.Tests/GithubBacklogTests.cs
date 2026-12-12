@@ -73,7 +73,7 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Contains("Fifth", await client.GetStringAsync("/api/tasks"), StringComparison.Ordinal);
         Assert.Contains("First", await client.GetStringAsync("/api/inbox"), StringComparison.Ordinal);
         Assert.Contains("Third", await client.GetStringAsync("/api/search?q=Third"), StringComparison.Ordinal);
-        Assert.Equal(["backlog show --project Gamma"], factory.JobPy.Lines);
+        Assert.Equal(["backlog show --project Gamma --stories"], factory.JobPy.Lines);
     }
 
     [Fact]
@@ -483,20 +483,210 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Contains("- [ ] [#99]", File.ReadAllText(Path.Combine(root.Path, Project, "backlog.md")), StringComparison.Ordinal);
     }
 
+    // #10 has a story, #11 no story key, #12 a null story, #13 is there twice; #99 is only in the local files.
+    private static readonly string StoryItems =
+        Item(10, " ", "Ten\\u0007", category: "bug", story: "\"# Ten\\n\\nThe ten story.\\n\"") + ","
+        + Item(11, " ", "Eleven") + "," + Item(12, "?", "Twelve", story: "null") + ","
+        + Item(13, " ", "Thirteen", story: "\"# A\\n\"") + "," + Item(13, "h", "Thirteen again", story: "\"# B\\n\"");
+
     [Fact]
-    public async Task Story_OfAGithubProject_Is404GithubBacklog()
+    public async Task Story_OfAGithubItem_IsServedFromMemory()
     {
+        AddLocalStories();
         await using SampleServerFactory factory = new(root.Path);
-        factory.JobPy.Respond = Show(Json(Items, "2"));
+        factory.JobPy.Respond = Show(Json(StoryItems, "null"));
         HttpClient client = await Started(factory);
 
-        using HttpResponseMessage github = await client.GetAsync("/api/story?project=Gamma&number=99");
-        using HttpResponseMessage file = await client.GetAsync("/api/story?project=Alpha&number=7");
+        using HttpResponseMessage response = await client.GetAsync("/api/story?project=Gamma&number=10");
 
-        Assert.Equal(HttpStatusCode.NotFound, github.StatusCode);
-        Assert.Equal("{\"error\":\"not found\",\"reason\":\"github_backlog\"}", await github.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.NotFound, file.StatusCode);
-        Assert.Equal(StoryEndpoint.NotFoundBody, await file.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Local", body, StringComparison.Ordinal);
+        using JsonDocument json = JsonDocument.Parse(body);
+        JsonElement story = json.RootElement;
+        const string Markdown = "# Ten\n\nThe ten story.\n";
+        Assert.Equal("Gamma", story.GetProperty("project").GetString());
+        Assert.Equal(10, story.GetProperty("number").GetInt32());
+        Assert.Equal("Ten", story.GetProperty("title").GetString());
+        Assert.Equal(Markdown, story.GetProperty("markdown").GetString());
+        Assert.Equal(
+            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Markdown))),
+            story.GetProperty("storyVersion").GetString());
+        Assert.Equal("bug", story.GetProperty("category").GetString());
+        JsonElement blocks = story.GetProperty("blocks");
+        Assert.Equal(StoryMarkdown.Parse(Markdown).Count, blocks.GetArrayLength());
+        Assert.Contains("The ten story.", blocks.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("11", StoryEndpoint.GithubBody)]
+    [InlineData("12", StoryEndpoint.GithubBody)]
+    [InlineData("13", StoryEndpoint.NotFoundBody)]
+    [InlineData("99", StoryEndpoint.NotFoundBody)]
+    [InlineData("abc", StoryEndpoint.NotFoundBody)]
+    [InlineData("10&number=10", StoryEndpoint.NotFoundBody)]
+    public async Task Story_OfAGithubItemWithoutOneStory_Is404(string number, string expected)
+    {
+        AddLocalStories();
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(StoryItems, "null"));
+        HttpClient client = await Started(factory);
+
+        using HttpResponseMessage response = await client.GetAsync("/api/story?project=Gamma&number=" + number);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(expected, await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Story_WhileLoadingAndAfterAFailure_Is503WithTheReason()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        TaskCompletionSource<JobPyResult> first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (_, _) => first.Task;
+        HttpClient client = await factory.TokenClient();
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 1, "the first show");
+
+        using HttpResponseMessage loading = await client.GetAsync("/api/story?project=Gamma&number=99");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, loading.StatusCode);
+        Assert.Equal("{\"error\":\"unavailable\",\"reason\":\"loading\"}", await loading.Content.ReadAsStringAsync());
+
+        first.SetResult(new JobPyResult(10, "", "Traceback\nerror: gh \u0007broke\n"));
+        await watcher.FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+
+        using HttpResponseMessage failed = await client.GetAsync("/api/story?project=Gamma&number=99");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+        Assert.Equal(
+            "{\"error\":\"unavailable\",\"reason\":\"github_failed\",\"message\":\"error: gh broke\"}",
+            await failed.Content.ReadAsStringAsync());
+        Assert.Equal(1, factory.JobPy.Shows);
+    }
+
+    [Fact]
+    public async Task Story_NeverRunsJobPy_AndEveryReadAsksForStories()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(StoryItems, "null"));
+        HttpClient client = await Started(factory);
+        await Tick(factory);
+        for (int index = 0; index < 10; index++)
+        {
+            using HttpResponseMessage story = await client.GetAsync("/api/story?project=Gamma&number=10");
+            Assert.Equal(HttpStatusCode.OK, story.StatusCode);
+        }
+
+        Assert.Equal(2, factory.JobPy.Calls.Count);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+        using HttpResponseMessage written = await Change(client, version, "top", 1);
+
+        Assert.Equal(HttpStatusCode.OK, written.StatusCode);
+        Assert.Equal(
+            ["backlog show --project Gamma --stories", "backlog show --project Gamma --stories",
+                "backlog move --project Gamma 11 --top", "backlog show --project Gamma --stories"],
+            factory.JobPy.Lines);
+    }
+
+    [Fact]
+    public async Task Story_IsCleanedAndCapped()
+    {
+        string raw = "\\u0007a\\u200b\\tb\\r\\nc\\ud83d\\ude00" + new string('x', 70000);
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Item(10, " ", "Ten", story: "\"" + raw + "\""), "null"));
+        HttpClient client = await Started(factory);
+
+        using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/story?project=Gamma&number=10"));
+
+        string prefix = "a\tb\nc\U0001F600";
+        string markdown = json.RootElement.GetProperty("markdown").GetString()!;
+        Assert.Equal(GithubBacklogWatcher.MaxStoryLength, markdown.Length);
+        Assert.Equal(prefix + new string('x', GithubBacklogWatcher.MaxStoryLength - prefix.Length), markdown);
+    }
+
+    [Fact]
+    public void CleanStory_NeverSplitsASurrogatePairAtTheCap()
+    {
+        string story = new string('x', GithubBacklogWatcher.MaxStoryLength - 1) + "\U0001F600";
+
+        Assert.Equal(new string('x', GithubBacklogWatcher.MaxStoryLength - 1), GithubBacklogWatcher.CleanStory(story));
+        Assert.Equal("a\U0001F600\tb\n", GithubBacklogWatcher.CleanStory("a\U0001F600\tb\n\ud800"));
+    }
+
+    [Theory]
+    [InlineData("12")]
+    [InlineData("true")]
+    [InlineData("{\"text\":\"x\"}")]
+    [InlineData("[\"x\"]")]
+    public async Task Story_ThatIsNoStringOrNull_FailsTheRead(string story)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Item(10, " ", "Ten", story: story), "null"));
+        HttpClient client = await Started(factory);
+
+        await AssertFailed(client, "job.py backlog show printed no valid backlog JSON");
+    }
+
+    [Fact]
+    public void Version_IsTheSameWithAndWithoutStories()
+    {
+        string without = Item(10, " ", "Ten") + "," + Item(11, "?", "Eleven");
+        string with = Item(10, " ", "Ten", story: "\"# Ten\\n\"") + "," + Item(11, "?", "Eleven", story: "null");
+
+        (Backlog Backlog, string Version)? plain = GithubBacklogWatcher.Parse(Json(without, "1"));
+        (Backlog Backlog, string Version)? stories = GithubBacklogWatcher.Parse(Json(with, "1"));
+
+        Assert.NotNull(plain);
+        Assert.NotNull(stories);
+        Assert.Equal(Version(without, "1"), plain.Value.Version);
+        Assert.Equal(plain.Value.Version, stories.Value.Version);
+        Assert.All(stories.Value.Backlog.All, entry => Assert.Null(entry.Story));
+    }
+
+    [Fact]
+    public async Task Changes_StoriesFollowTheStoryTextAlone()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        string story = "\"# One\\n\"";
+        factory.JobPy.Respond = (_, _) =>
+            FakeJobPy.Exit(0, Json(Item(10, " ", "Ten", story: story) + "," + Item(11, " ", "Eleven"), "null"));
+        HttpClient client = await Started(factory);
+        ClaimWatcher claims = factory.Services.GetRequiredService<ClaimWatcher>();
+        ProjectChanges first = ChangeFingerprint.Build(root.Path, null, claims).Projects[Project];
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        await Tick(factory);
+        Assert.Equal(first, ChangeFingerprint.Build(root.Path, null, claims).Projects[Project]);
+
+        story = "\"# Two\\n\"";
+        factory.Time.Now += GithubBacklogWatcher.Interval;
+        await Tick(factory);
+        ProjectChanges changed = ChangeFingerprint.Build(root.Path, null, claims).Projects[Project];
+        Assert.Equal(first.Backlog, changed.Backlog);
+        Assert.NotEqual(first.Stories, changed.Stories);
+        Assert.Equal(version, (await Entry(client, Project)).GetProperty("version").GetString());
+        using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/story?project=Gamma&number=10"));
+        Assert.Equal("# Two\n", json.RootElement.GetProperty("markdown").GetString());
+
+        await Tick(factory);
+        Assert.Equal(changed, ChangeFingerprint.Build(root.Path, null, claims).Projects[Project]);
+    }
+
+    [Fact]
+    public async Task FileProjectStory_IsReadAsBefore()
+    {
+        string alpha = Path.Combine(root.Path, "Alpha");
+        TempFactoryRoot.AddStory(alpha, "001-a.md", "# Alpha one\n\nFrom the file.\n");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(StoryItems, "null"));
+        HttpClient client = await Started(factory);
+
+        using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/story?project=Alpha&number=1"));
+
+        Assert.Equal("# Alpha one\n\nFrom the file.\n", json.RootElement.GetProperty("markdown").GetString());
+        using HttpResponseMessage missing = await client.GetAsync("/api/story?project=Alpha&number=7");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal(StoryEndpoint.NotFoundBody, await missing.Content.ReadAsStringAsync());
+        Assert.DoesNotContain(factory.JobPy.Lines, line => line.Contains("Alpha", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -673,7 +863,7 @@ public sealed class GithubBacklogTests : IDisposable
         }
 
         Assert.Equal(2, factory.JobPy.Shows);
-        Assert.Equal(["backlog show --project Gamma", "backlog show --project Gamma"], factory.JobPy.Lines);
+        Assert.Equal(["backlog show --project Gamma --stories", "backlog show --project Gamma --stories"], factory.JobPy.Lines);
     }
 
     [Fact]
@@ -685,10 +875,22 @@ public sealed class GithubBacklogTests : IDisposable
         await Started(factory);
         FakeJobPy.WaitUntil(() => own.Shows == 1, "the app runner's show");
 
-        Assert.Equal(["backlog show --project Gamma"], own.Lines);
+        Assert.Equal(["backlog show --project Gamma --stories"], own.Lines);
         Assert.Empty(factory.JobPy.Calls);
         Assert.Same(own, factory.Services.GetRequiredService<IJobPyRunner>());
         Assert.True(factory.Services.GetRequiredService<GithubBacklogReader>().State(Project).IsReady);
+    }
+
+    /// <summary>Local files of the GitHub project with other text: none of it may show.</summary>
+    private void AddLocalStories()
+    {
+        string gamma = Path.Combine(root.Path, Project);
+        File.WriteAllText(
+            Path.Combine(gamma, "backlog.md"),
+            "- [ ] [#99](backlog/099-local.md) Local only\n- [ ] [#10](backlog/010-local.md) Local ten\n"
+            + "- [ ] [#11](backlog/011-local.md) Local eleven\n");
+        TempFactoryRoot.AddStory(gamma, "010-local.md", "# Local ten\n");
+        TempFactoryRoot.AddStory(gamma, "011-local.md", "# Local eleven\n");
     }
 
     private static string Row(BacklogEntry entry)
@@ -697,7 +899,8 @@ public sealed class GithubBacklogTests : IDisposable
     }
 
     private static string Item(
-        int number, string mark, string title, string? after = null, string? category = null, string? job = null)
+        int number, string mark, string title, string? after = null, string? category = null, string? job = null,
+        string? story = null)
     {
         StringBuilder text = new();
         text.Append("{\"number\":").Append(number).Append(",\"mark\":\"").Append(mark).Append("\",\"title\":\"")
@@ -706,7 +909,14 @@ public sealed class GithubBacklogTests : IDisposable
         text.Append(",\"category\":").Append(category is null ? "null" : "\"" + category + "\"");
         text.Append(",\"severity\":null");
         text.Append(",\"job\":").Append(job is null ? "null" : "\"" + job + "\"");
-        text.Append(",\"issue\":").Append(100 + number).Append('}');
+        text.Append(",\"issue\":").Append(100 + number);
+        if (story is not null)
+        {
+            // Raw JSON: a quoted string, null or any other value.
+            text.Append(",\"story\":").Append(story);
+        }
+
+        text.Append('}');
         return text.ToString();
     }
 
