@@ -8,10 +8,11 @@ internal static class DoctorEndpoint
 
     public static void Map(WebApplication app)
     {
-        app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (FactoryRoot root, TimeProvider time, HttpContext context) =>
+        app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
+            FactoryRoot root, TimeProvider time, GithubBacklogWatcher github, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(await DoctorCheck.Build(root.Path, time.GetUtcNow()));
+            return Results.Json(await DoctorCheck.Build(root.Path, time.GetUtcNow(), github.Snapshot()));
         });
     }
 }

@@ -18,13 +18,13 @@ internal sealed record TaskItem(
     IReadOnlyList<TaskDependency> After);
 
 /// <summary>The <c>GET /api/tasks</c> response: the user's tasks split into ready and waiting, and the names of the
-/// projects whose <c>backlog.md</c> can't be read.</summary>
+/// projects whose <c>backlog.md</c> can't be read (or whose GitHub backlog is loading or failed).</summary>
 internal sealed record TasksResponse(
     IReadOnlyList<TaskItem> Ready, IReadOnlyList<TaskItem> Waiting, IReadOnlyList<string> Unreadable);
 
 /// <summary><c>GET /api/tasks</c>: every <c>[h]</c> line of every discovered project, in project order (as from
 /// <see cref="ProjectFinder"/>) and then file order, split by <see cref="BacklogWaiting"/>. Read-only, no route
-/// parameters, no story bodies.</summary>
+/// parameters, no story bodies. A GitHub backlog comes from the <see cref="GithubBacklogWatcher"/>'s memory.</summary>
 internal static class TasksEndpoint
 {
     public const string Route = "/api/tasks";
@@ -32,18 +32,21 @@ internal static class TasksEndpoint
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
-            FactoryRoot root, BacklogWorktree worktree, HttpContext context) =>
+            FactoryRoot root, BacklogWorktree worktree, GithubBacklogWatcher github, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(Build(await BacklogSource.ForAll(ProjectFinder.Find(root.Path), worktree)));
+            GithubBacklogs githubBacklogs = github.Snapshot();
+            return Results.Json(Build(
+                await BacklogSource.ForAll(ProjectFinder.Find(root.Path), worktree, githubBacklogs), githubBacklogs));
         });
     }
 
     /// <summary>The response from each project's backlog source folder (<see cref="BacklogSource"/>).</summary>
-    public static TasksResponse Build(IReadOnlyList<ProjectFolder> sources)
+    public static TasksResponse Build(IReadOnlyList<ProjectFolder> sources, GithubBacklogs? github = null)
     {
+        GithubBacklogs backlogs = github ?? GithubBacklogs.None;
         List<(ProjectFolder Project, BacklogFile? File)> read = sources
-            .Select(project => (project, BacklogReader.ReadFile(project)))
+            .Select(project => (project, backlogs.Read(project)))
             .ToList();
         BacklogWaiting rule = BacklogWaiting.From(read.Select(pair => (pair.Project.Name, pair.File?.Backlog)));
 

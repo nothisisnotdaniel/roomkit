@@ -301,13 +301,21 @@ public static class BacklogSource
     }
 
     /// <summary><see cref="For"/> for every project, in the same order.</summary>
-    public static async Task<IReadOnlyList<ProjectFolder>> ForAll(
+    public static Task<IReadOnlyList<ProjectFolder>> ForAll(
         IReadOnlyList<ProjectFolder> projects, BacklogWorktree worktree)
+    {
+        return ForAll(projects, worktree, null);
+    }
+
+    /// <summary><see cref="For"/> for every project, in the same order; a GitHub project of
+    /// <paramref name="github"/> is its own source (no git call, its files are never read).</summary>
+    internal static async Task<IReadOnlyList<ProjectFolder>> ForAll(
+        IReadOnlyList<ProjectFolder> projects, BacklogWorktree worktree, GithubBacklogs? github)
     {
         List<ProjectFolder> sources = [];
         foreach (ProjectFolder project in projects)
         {
-            sources.Add(await For(project, worktree));
+            sources.Add(github is not null && github.IsGithub(project.Name) ? project : await For(project, worktree));
         }
 
         return sources;

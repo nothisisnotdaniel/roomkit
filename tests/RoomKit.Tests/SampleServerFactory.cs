@@ -7,8 +7,8 @@ namespace RoomKit.Tests;
 
 /// <summary>Hosts the sample app in memory (no real port) like <c>ServerFactory</c>, with the factory module: <c>FactoryRoot</c> is the given
 /// temp root, the token file sits in its own temp folder (deleted on dispose), pushes go to <see cref="Push"/>, the
-/// update check to <see cref="Update"/>, and the clock is <see cref="Time"/>, whose timers never fire. Clients send
-/// <c>Host: 127.0.0.1:8201</c>. A given <paramref name="badge"/> is set through the public service hook.</summary>
+/// update check to <see cref="Update"/>, job.py to <see cref="JobPy"/>, and the clock is <see cref="Time"/>, whose
+/// timers never fire. Clients send <c>Host: 127.0.0.1:8201</c>. A given <paramref name="badge"/> is set through the public service hook.</summary>
 internal sealed class SampleServerFactory : IAsyncDisposable
 {
     private readonly TempTokenFolder tokenFolder = new();
@@ -43,6 +43,7 @@ internal sealed class SampleServerFactory : IAsyncDisposable
                 builder.Services.AddSingleton(new UpdateTransport(Update));
                 builder.Services.AddSingleton(new RunningVersion(AppVersion.Dev));
                 builder.Services.AddSingleton<ILoggerProvider>(Logs);
+                builder.Services.AddSingleton<IJobPyRunner>(JobPy);
             }) ?? throw new InvalidOperationException("The sample app did not build: " + error);
     }
 
@@ -53,6 +54,9 @@ internal sealed class SampleServerFactory : IAsyncDisposable
     public FakeUpdateHandler Update { get; } = new();
 
     public LogCapture Logs { get; } = new();
+
+    /// <summary>The fake job.py: no test runs python.</summary>
+    public FakeJobPy JobPy { get; } = new();
 
     public string TokenFile { get; }
 
