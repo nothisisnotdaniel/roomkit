@@ -501,6 +501,16 @@ public static partial class BacklogEditor
         return string.Join("\n", lines);
     }
 
+    /// <summary><see cref="RenderStory"/> with the story's <c>Category:</c> line set to <paramref name="category"/> where
+    /// <see cref="StoryCategory.Set"/> places it; without a category exactly <see cref="RenderStory"/>.</summary>
+    public static string RenderStory(int number, string title, string? story, string what, string why, string? category)
+    {
+        string text = RenderStory(number, title, story, what, why);
+        return category is null
+            ? text
+            : StoryCategory.Set(EditableText.Parse(Encoding.UTF8.GetBytes(text))!, category).Text;
+    }
+
     /// <summary>The story text with its first line changed from <c># NNN old</c> to <c># NNN new</c>, or
     /// <c>null</c> when the first line is not exactly the old heading.</summary>
     public static string? RetitleStory(string story, int number, string oldTitle, string newTitle)

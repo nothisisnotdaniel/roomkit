@@ -453,35 +453,331 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Equal(1, factory.JobPy.Shows);
     }
 
-    public static TheoryData<string, string> BlockedActions => new()
+    // Rows: 0 #10 [ ] bug with a story, 1 #11 [?] after #10, 2 #12 [h] with a story, 3 #13 [x] after #10 with a
+    // story, 4 #14 [ ] after #10 and gamma#11, 5 #15 [?] after Other#10, 6 the stop line.
+    private const string TenStory = "# Ten\n\nThe ten story.\n";
+
+    private static readonly string EditItems =
+        Item(10, " ", "Ten", category: "bug", story: "\"# Ten\\n\\nThe ten story.\\n\"") + ","
+        + Item(11, "?", "Eleven", after: "#10") + ","
+        + Item(12, "h", "Twelve", story: "\"# Twelve\\n\"") + ","
+        + Item(13, "x", "Thirteen", after: "#10", story: "\"# Thirteen\\n\"") + ","
+        + Item(14, " ", "Fourteen", after: "#10; gamma#11") + ","
+        + Item(15, "?", "Fifteen", after: "Other#10");
+
+    private static readonly string TenVersion = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(TenStory)));
+
+    /// <summary>Each item edit with its request fields, the job.py argument list it runs (<c>|</c> between the
+    /// arguments; <c>{sv}</c> is #10's story version, <c>{note}</c> the sample app's capture note) and its standard
+    /// input.</summary>
+    public static TheoryData<string, string, string, string?> EditActions => new()
     {
-        { "approve", "\"line\":0" },
-        { "done", "\"line\":0" },
-        { "drop", "\"line\":0" },
-        { "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\"" },
-        { "capture", "\"text\":\"an idea\"" },
-        { "title", "\"line\":0,\"title\":\"New\"" },
-        { "story", "\"line\":0,\"storyVersion\":\"x\",\"markdown\":\"# New\\n\"" },
-        { "note", "\"line\":0,\"storyVersion\":\"x\",\"note\":\"a note\"" },
-        { "category", "\"line\":0,\"storyVersion\":\"x\",\"category\":\"bug\"" },
+        { "approve", "\"line\":1", "backlog|approve|--project|Gamma|11", null },
+        { "done", "\"line\":2", "backlog|done|--project|Gamma|12", null },
+        { "drop", "\"line\":5", "backlog|drop|--project|Gamma|15", null },
+        { "drop", "\"line\":4", "backlog|drop|--project|Gamma|14", null },
+        { "title", "\"line\":0,\"title\":\" -x New title \"", "backlog|title|--project|Gamma|10|--|-x New title", null },
+        { "title", "\"line\":2,\"title\":\"--help\"", "backlog|title|--project|Gamma|12|--|--help", null },
+        {
+            "story", "\"line\":0,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\\n--- text\\n\"",
+            "backlog|story|--project|Gamma|--expect-story={sv}|10", "# New\n\n--- text\n"
+        },
+        {
+            "note", "\"line\":0,\"storyVersion\":\"{sv}\",\"note\":\"--force  this\\nnote\"",
+            "backlog|note|--project|Gamma|10|--|--force this note", null
+        },
+        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\"", "category|--project|Gamma|10|ux", null },
+        {
+            "capture", "\"text\":\"-rf an idea\"",
+            "backlog|capture|--project|Gamma|--title=-rf an idea|--text=-rf an idea|--note={note}", null
+        },
+        {
+            "add", "\"where\":\"top\",\"title\":\"-New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"ui\"",
+            "add|--project|Gamma|--top|--|{\"title\":\"-New\",\"category\":\"ui\",\"what\":\"w\",\"why\":\"y\"}", null
+        },
+        {
+            "add", "\"where\":\"bottom\",\"title\":\"New\",\"what\":\"w\\n\\\"q\\\"\",\"why\":\"y\",\"story\":\"s\","
+                + "\"category\":\"docs\"",
+            "add|--project|Gamma|--|{\"title\":\"New\",\"category\":\"docs\",\"what\":\"w\\n\\\"q\\\"\","
+                + "\"why\":\"y\",\"story\":\"s\"}", null
+        },
     };
 
     [Theory]
-    [MemberData(nameof(BlockedActions))]
-    public async Task OtherActions_AreGithubBacklogAndRunNothing(string action, string fields)
+    [MemberData(nameof(EditActions))]
+    public async Task Edit_RunsItsJobPyCallAndAnswersTheRereadsVersion(
+        string action, string fields, string expected, string? input)
     {
+        string[] before = BacklogFiles();
         await using SampleServerFactory factory = new(root.Path);
-        factory.JobPy.Respond = Show(Json(Items, "2"));
+        int shows = 0;
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(EditItems, Interlocked.Increment(ref shows) == 1 ? "6" : "null"))
+            : FakeJobPy.Exit(0);
         HttpClient client = await Started(factory);
         string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
 
-        using HttpResponseMessage response = await client.PostAsync("/api/backlog/change", PushTestData.Json(
-            "{\"project\":\"Gamma\",\"version\":\"" + version + "\",\"action\":\"" + action + "\"," + fields + "}"));
+        using HttpResponseMessage response = await Edit(client, version, action, fields);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        string after = json.RootElement.GetProperty("version").GetString()!;
+        Assert.NotEqual(version, after);
+        Assert.Equal((await Entry(client, Project)).GetProperty("version").GetString(), after);
+        string[] arguments = expected.Replace("{sv}", TenVersion, StringComparison.Ordinal)
+            .Replace("{note}", SampleRoom.Options.CaptureNote, StringComparison.Ordinal).Split('|');
+        Assert.Equal([string.Join('\0', arguments)], factory.JobPy.WriteCalls.Select(call => string.Join('\0', call)));
+        Assert.Equal(new[] { input }, factory.JobPy.Inputs);
+        Assert.Equal(2, factory.JobPy.Shows);
+        Assert.Equal(before, BacklogFiles());
+    }
+
+    [Fact]
+    public void AddJson_IsOneSerializedObject()
+    {
+        BacklogChangeRequest request = new(
+            "Gamma", "v", "add", null, AddPosition.Top, "T \"x\"", "Wäö <b>", "Y", null, null, null, Category: "bug");
+
+        string json = GithubChange.AddJson(request);
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        Assert.Equal(["title", "category", "what", "why"], document.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("T \"x\"", document.RootElement.GetProperty("title").GetString());
+        Assert.Equal("Wäö <b>", document.RootElement.GetProperty("what").GetString());
+        Assert.Equal("{\"title\":\"T \\\"x\\\"\",\"category\":\"bug\",\"what\":\"Wäö <b>\",\"why\":\"Y\"}", json);
+    }
+
+    /// <summary>Requests that do not fit the backlog: <c>400 invalid</c>, nothing run.</summary>
+    public static TheoryData<string, string> InvalidEdits => new()
+    {
+        { "approve", "\"line\":0" }, // a [ ] row
+        { "approve", "\"line\":6" }, // the stop line
+        { "approve", "\"line\":9" }, // no row
+        { "done", "\"line\":0" },
+        { "done", "\"line\":3" }, // [x]
+        { "drop", "\"line\":2" }, // [h]
+        { "drop", "\"line\":3" }, // [x]
+        { "drop", "\"line\":6" },
+        { "title", "\"line\":3,\"title\":\"New\"" },
+        { "title", "\"line\":6,\"title\":\"New\"" },
+        { "story", "\"line\":3,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\"" }, // [x]
+        { "story", "\"line\":1,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\"" }, // no story text
+        { "note", "\"line\":4,\"storyVersion\":\"{sv}\",\"note\":\"n\"" }, // no story text
+        { "note", "\"line\":6,\"storyVersion\":\"{sv}\",\"note\":\"n\"" },
+        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"bug\"" }, // the item's category
+        { "category", "\"line\":3,\"storyVersion\":\"{sv}\",\"category\":\"ux\"" },
+        { "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"security\"" },
+        { "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"nope\"" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidEdits))]
+    public async Task Edit_ThatDoesNotFitTheBacklog_IsInvalidAndRunsNothing(string action, string fields)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(EditItems, "6"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(client, version, action, fields);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid", await ErrorOf(response));
+        Assert.Empty(factory.JobPy.Writes);
+        Assert.Equal(1, factory.JobPy.Shows);
+    }
+
+    [Theory]
+    [InlineData("story", "\"line\":0,\"storyVersion\":\"{old}\",\"markdown\":\"# New\\n\"")]
+    [InlineData("note", "\"line\":0,\"storyVersion\":\"{old}\",\"note\":\"n\"")]
+    [InlineData("category", "\"line\":0,\"storyVersion\":\"{old}\",\"category\":\"ux\"")]
+    [InlineData("approve", "\"line\":1")]
+    public async Task Edit_WithAnOldStoryOrBacklogVersion_IsChangedAndRunsNothing(string action, string fields)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(EditItems, "6"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+        string old = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("# Old\n")));
+
+        using HttpResponseMessage response = await Edit(
+            client, action == "approve" ? Version(EditItems, "null") : version, action,
+            fields.Replace("{old}", old, StringComparison.Ordinal));
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal("github_backlog", await ErrorOf(response));
+        Assert.Equal("changed", await ErrorOf(response));
         Assert.Empty(factory.JobPy.Writes);
-        Assert.Contains("- [ ] [#99]", File.ReadAllText(Path.Combine(root.Path, Project, "backlog.md")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, new[] { 11, 14 })]
+    [InlineData(1, new[] { 14 })]
+    public async Task Drop_OfAnItemAnotherWaitsFor_IsWaitedOnAndRunsNothing(int line, int[] waiting)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(EditItems, "6"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(client, version, "drop", "\"line\":" + line);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("waited_on", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal(waiting, json.RootElement.GetProperty("waiting").EnumerateArray().Select(number => number.GetInt32()));
+        Assert.Empty(factory.JobPy.Writes);
+    }
+
+    [Fact]
+    public async Task Add_WithoutACategory_IsRefusedWithAMessageAndRunsNothing()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(EditItems, "6"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(
+            client, version, "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\"");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("refused", json.RootElement.GetProperty("error").GetString());
+        string message = json.RootElement.GetProperty("message").GetString()!;
+        Assert.Contains("category", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("job.py", message, StringComparison.Ordinal);
+        Assert.Empty(factory.JobPy.Writes);
+    }
+
+    /// <summary>One request per item edit, for the exit theories.</summary>
+    public static readonly (string Action, string Fields)[] OneOfEach =
+    [
+        ("approve", "\"line\":1"),
+        ("done", "\"line\":2"),
+        ("drop", "\"line\":5"),
+        ("title", "\"line\":0,\"title\":\"New\""),
+        ("story", "\"line\":0,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\""),
+        ("note", "\"line\":0,\"storyVersion\":\"{sv}\",\"note\":\"n\""),
+        ("category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\""),
+        ("capture", "\"text\":\"an idea\""),
+        ("add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"ui\""),
+    ];
+
+    public static TheoryData<string, string, int, HttpStatusCode, string> FailedEdits()
+    {
+        TheoryData<string, string, int, HttpStatusCode, string> data = new();
+        foreach ((string action, string fields) in OneOfEach)
+        {
+            data.Add(action, fields, 1, HttpStatusCode.Conflict, "refused");
+            data.Add(action, fields, 6, HttpStatusCode.Conflict, "changed");
+            data.Add(action, fields, 11, HttpStatusCode.Conflict, "changed");
+            data.Add(action, fields, 2, HttpStatusCode.BadGateway, "github_failed");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(FailedEdits))]
+    public async Task FailedEdit_MapsItsExitShowsTheMessageAndLeavesTheFiles(
+        string action, string fields, int exit, HttpStatusCode status, string error)
+    {
+        string[] before = BacklogFiles();
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, _) => FakeJobPy.IsShow(arguments)
+            ? FakeJobPy.Exit(0, Json(EditItems, "6"))
+            : FakeJobPy.Exit(exit, "", "detail\nerror: item #10 is claimed\n\n");
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(client, version, action, fields);
+
+        Assert.Equal(status, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(error, json.RootElement.GetProperty("error").GetString());
+        Assert.Equal("error: item #10 is claimed", json.RootElement.GetProperty("message").GetString());
+        Assert.Single(factory.JobPy.Writes);
+        Assert.Equal(1, factory.JobPy.Shows);
+        Assert.Equal(before, BacklogFiles());
+    }
+
+    public static TheoryData<string, string> EachEdit()
+    {
+        TheoryData<string, string> data = new();
+        foreach ((string action, string fields) in OneOfEach)
+        {
+            data.Add(action, fields);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EachEdit))]
+    public async Task EditPastItsTimeout_IsGithubFailed(string action, string fields)
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = (arguments, token) =>
+            FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, Json(EditItems, "6")) : FakeJobPy.Hang(token);
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        Task<HttpResponseMessage> pending = Edit(client, version, action, fields);
+        FakeJobPy.WaitUntil(() => factory.JobPy.Writes.Count == 1, "the write");
+        Assert.True(factory.Time.Fire(JobPy.WriteTimeout) >= 1);
+        using HttpResponseMessage response = await pending.WaitAsync(FakeUpdateHandler.WaitLimit);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("github_failed", await ErrorOf(response));
+    }
+
+    [Fact]
+    public async Task StoryWrite_ToARunnerWithoutInput_IsGithubFailed()
+    {
+        NoInputRunner own = new();
+        await using SampleServerFactory factory = new(
+            root.Path, addServices: services => services.Services.AddSingleton<IJobPyRunner>(own));
+        own.Inner.Respond = Show(Json(EditItems, "6"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(
+            client, version, "story", "\"line\":0,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\"");
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("github_failed", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal("this runner takes no input", json.RootElement.GetProperty("message").GetString());
+        Assert.Empty(own.Inner.Writes);
+    }
+
+    /// <summary>A runner that implements only the call without input; it passes that call to a
+    /// <see cref="FakeJobPy"/>.</summary>
+    private sealed class NoInputRunner : IJobPyRunner
+    {
+        public FakeJobPy Inner { get; } = new();
+
+        public Task<JobPyResult> Run(IReadOnlyList<string> arguments, CancellationToken cancellation)
+        {
+            return Inner.Run(arguments, cancellation);
+        }
+    }
+
+    /// <summary>The project's <c>backlog.md</c> and story files with their bytes, as text.</summary>
+    private string[] BacklogFiles()
+    {
+        string gamma = Path.Combine(root.Path, Project);
+        return [.. Directory.EnumerateFiles(gamma, "*", SearchOption.AllDirectories)
+            .Where(file => !file.Contains(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar,
+                StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal)
+            .Select(file => Path.GetRelativePath(gamma, file) + ":" + Convert.ToHexString(File.ReadAllBytes(file)))];
+    }
+
+    private static Task<HttpResponseMessage> Edit(HttpClient client, string version, string action, string fields)
+    {
+        return client.PostAsync("/api/backlog/change", PushTestData.Json(
+            "{\"project\":\"Gamma\",\"version\":\"" + version + "\",\"action\":\"" + action + "\","
+            + fields.Replace("{sv}", TenVersion, StringComparison.Ordinal) + "}"));
     }
 
     // #10 has a story, #11 no story key, #12 a null story, #13 is there twice; #99 is only in the local files.

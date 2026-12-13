@@ -269,11 +269,12 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
         return Read(project, queue: true);
     }
 
-    /// <summary>Runs a write (<c>backlog move</c>, <c>backlog stop</c>, <c>unstop</c>) with
-    /// <see cref="JobPy.WriteTimeout"/>.</summary>
-    public Task<JobPyResult> Write(IReadOnlyList<string> arguments)
+    /// <summary>Runs a write (a <c>backlog</c> edit, <c>unstop</c>, <c>add</c> or <c>category</c>) with
+    /// <see cref="JobPy.WriteTimeout"/>, with <paramref name="input"/> as its standard input when it is not
+    /// <c>null</c> (<c>backlog story</c>).</summary>
+    public Task<JobPyResult> Write(IReadOnlyList<string> arguments, string? input = null)
     {
-        return JobPy.Run(runner, time, arguments, JobPy.WriteTimeout, stopping.Token);
+        return JobPy.Run(runner, time, arguments, input, JobPy.WriteTimeout, stopping.Token);
     }
 
     /// <summary>One round: every GitHub project in name order, one at a time. A round asked for while one runs is
