@@ -136,7 +136,7 @@ context.changeAndReload = (body) => {
 const run = (code) => vm.runInContext(code, context);
 const texts = run("({ confirmDrop: EditTexts.confirmDrop, confirmDropApproved: EditTexts.confirmDropApproved, "
   + "waitedOn: ChangeErrors.waited_on, refused: ChangeErrors.refused, githubFailed: ChangeErrors.github_failed, "
-  + "githubBacklog: ChangeErrors.github_backlog, failed: ChangeErrors.failed })");
+  + "failed: ChangeErrors.failed })");
 
 function entry(mark) {
   return { mark: mark, line: 4, number: 7, title: "Seven" };
@@ -195,7 +195,7 @@ async function clickDrop(mark, answer, reply) {
   result.refusedMessage = await refusal(409, { error: "refused", message: "error: item #7 is claimed" });
   result.refusedMessageError = elements.get("edit-notice").classList.contains("edit-notice-error");
   result.githubFailedMessage = await refusal(502, { error: "github_failed", message: "x".repeat(400) });
-  result.githubBacklogNoMessage = await refusal(409, { error: "github_backlog" });
+  result.refusedNoMessage = await refusal(409, { error: "refused" });
   result.unknownMessage = await refusal(500, { error: "other", message: "  boom  " });
   result.messageNotString = await refusal(409, { error: "refused", message: { text: "no" } });
   // The Add form: its Category select, then one submit with "No category" and one with "bug" chosen.

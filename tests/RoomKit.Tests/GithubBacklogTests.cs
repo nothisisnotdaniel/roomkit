@@ -498,7 +498,7 @@ public sealed class GithubBacklogTests : IDisposable
         {
             "add", "\"where\":\"bottom\",\"title\":\"New\",\"what\":\"w\\n\\\"q\\\"\",\"why\":\"y\",\"story\":\"s\","
                 + "\"category\":\"docs\"",
-            "add|--project|Gamma|--|{\"title\":\"New\",\"category\":\"docs\",\"what\":\"w\\n\\u0022q\\u0022\","
+            "add|--project|Gamma|--|{\"title\":\"New\",\"category\":\"docs\",\"what\":\"w\\n\\\"q\\\"\","
                 + "\"why\":\"y\",\"story\":\"s\"}", null
         },
     };
@@ -536,14 +536,15 @@ public sealed class GithubBacklogTests : IDisposable
     public void AddJson_IsOneSerializedObject()
     {
         BacklogChangeRequest request = new(
-            "Gamma", "v", "add", null, AddPosition.Top, "T \"x\"", "W", "Y", null, null, null, Category: "bug");
+            "Gamma", "v", "add", null, AddPosition.Top, "T \"x\"", "Wäö <b>", "Y", null, null, null, Category: "bug");
 
         string json = GithubChange.AddJson(request);
 
         using JsonDocument document = JsonDocument.Parse(json);
         Assert.Equal(["title", "category", "what", "why"], document.RootElement.EnumerateObject().Select(p => p.Name));
         Assert.Equal("T \"x\"", document.RootElement.GetProperty("title").GetString());
-        Assert.Equal(JsonSerializer.Serialize(new { title = "T \"x\"", category = "bug", what = "W", why = "Y" }), json);
+        Assert.Equal("Wäö <b>", document.RootElement.GetProperty("what").GetString());
+        Assert.Equal("{\"title\":\"T \\\"x\\\"\",\"category\":\"bug\",\"what\":\"Wäö <b>\",\"why\":\"Y\"}", json);
     }
 
     /// <summary>Requests that do not fit the backlog: <c>400 invalid</c>, nothing run.</summary>

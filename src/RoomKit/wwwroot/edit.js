@@ -61,7 +61,6 @@ const ChangeErrors = {
   waited_on: "Another item waits for this one (after:). Change or drop that item first. Nothing was changed.",
   refused: "The change was refused. Nothing was changed.",
   github_failed: "The GitHub backlog could not be changed or read. Reload to see whether the change was saved.",
-  github_backlog: "This backlog is on GitHub and can't be changed here yet. Nothing was changed.",
   githubReadFailed: "Saved on GitHub, but the backlog could not be read again. Reload it.",
   unreachable: "Can't reach the server. Reload to see whether the change was saved.",
   notEditable: "This story can't be edited.",

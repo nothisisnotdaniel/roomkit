@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -1201,11 +1202,14 @@ internal static class GithubChange
         return One(arguments);
     }
 
-    /// <summary>The one item <c>{"title","category","what","why"}</c> (and <c>"story"</c> when given) as JSON.</summary>
+    /// <summary>The one item <c>{"title","category","what","why"}</c> (and <c>"story"</c> when given) as JSON. It
+    /// goes only to job.py's argument list, never into HTML, so non-ASCII text stays as is instead of growing into
+    /// <c>\uXXXX</c> escapes (quotes, backslashes and control characters are still escaped).</summary>
     public static string AddJson(BacklogChangeRequest request)
     {
         using MemoryStream buffer = new();
-        using (Utf8JsonWriter writer = new(buffer))
+        JsonWriterOptions options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        using (Utf8JsonWriter writer = new(buffer, options))
         {
             writer.WriteStartObject();
             writer.WriteString("title", request.Title);

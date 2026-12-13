@@ -113,7 +113,7 @@ public sealed class EditRowScriptTests : IDisposable
 
     [Theory]
     [InlineData("refusedMessage", "refused", " error: item #7 is claimed")]
-    [InlineData("githubBacklogNoMessage", "githubBacklog", "")]
+    [InlineData("refusedNoMessage", "refused", "")]
     [InlineData("unknownMessage", "failed", " boom")]
     [InlineData("messageNotString", "refused", "")]
     public void GithubRefusal_ShowsTheFixedTextAndTheMessage(string name, string code, string message)
