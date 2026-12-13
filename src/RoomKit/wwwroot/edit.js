@@ -1,11 +1,11 @@
 "use strict";
 
 // Backlog editing: per-project edit mode (approve, drop a [?] or [ ] line, move by drag or arrow keys, to top, edit
-// title, add, the auto stop line), the story editor, Add note, the story's Category select and Done of a [h] story.
-// Every change is one POST to /api/backlog/change through authFetch with the version the view loaded. The notices
-// are fixed texts; the only server text shown is a refusal's message string (job.py's cleaned last stderr line for a
-// GitHub backlog), capped and set through textContent. Uses element() and the views' reload functions from app.js at
-// call time.
+// title, add with an optional category, the auto stop line), the story editor, Add note, the story's Category select
+// and Done of a [h] story. Every change is one POST to /api/backlog/change through authFetch with the version the view
+// loaded. The notices are fixed texts; the only server text shown is a refusal's message string (job.py's cleaned last
+// stderr line for a GitHub backlog), capped and set through textContent. Uses element() and the views' reload functions
+// from app.js at call time.
 
 const EditTexts = {
   edit: "Edit",
@@ -657,17 +657,29 @@ function addForm(projectName, version) {
     option.value = value;
     where.appendChild(option);
   }
+  // Every category but security, which a new item never starts with; "No category" first and chosen.
+  const category = element("select", "edit-input");
+  const none = element("option", null, EditTexts.noCategory);
+  none.value = "";
+  none.selected = true;
+  category.appendChild(none);
+  for (const name of Categories.filter((name) => name !== "security")) {
+    const option = element("option", null, name);
+    option.value = name;
+    category.appendChild(option);
+  }
   const add = element("button", "edit-button edit-primary", EditTexts.addButton);
   add.type = "submit";
   form.append(
     labelled(EditTexts.titleLabel, title),
     labelled(EditTexts.whatLabel, what),
     labelled(EditTexts.whyLabel, why),
+    labelled(EditTexts.category, category),
     labelled(EditTexts.whereLabel, where),
     add);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    changeAndReload({
+    const change = {
       project: projectName,
       version: version,
       action: "add",
@@ -675,7 +687,11 @@ function addForm(projectName, version) {
       title: title.value,
       what: what.value,
       why: why.value,
-    });
+    };
+    if (category.value !== "") {
+      change.category = category.value;
+    }
+    changeAndReload(change);
   });
   details.appendChild(form);
   return details;

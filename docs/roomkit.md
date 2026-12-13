@@ -102,6 +102,11 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   `waiting` field lists the numbers of the waiting items (`BacklogEditor.WaitingItems`, in file order; empty when
   only unnumbered lines wait), and the `edit.js` notice names them (`Item #5 waits for this one`). In `edit.js`,
   Drop shows on `[?]` and `[ ]` rows, each with its own confirm text.
+- The `add` action takes an optional `category`, one of `StoryCategory.Names` except `security`
+  (`BacklogChangeEndpoint.IsAddCategory`; `security` or another name is `400 invalid`). On a file backlog the new
+  story then gets its `Category: <name>` line where `StoryCategory.Set` places it (`BacklogEditor.RenderStory` with
+  a category); without one the story is as before. The `edit.js` Add form has a Category select (`No category`,
+  chosen first, then every name but `security`) and sends `category` only when a name is chosen.
 - The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
@@ -146,13 +151,25 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     once outside the 30 s schedule, and re-reads asked for while a read runs wait for it and share one read.
     Because the lock ends before the re-read, a second write waiting on it can pass the version check against
     the version before the first write; job.py's own check (exit 6 or 11, `409 changed`) guards that case.
+  - Item writes (`GithubChange.Plan`; N is the number at the request's `line`, every argument from the watcher's
+    backlog or the checked request, request text only after `--` or as `--opt=value`): `approve` on a `[?]` row runs
+    `backlog approve --project P N`, `done` on a `[h]` row `backlog done --project P N`, `drop` on a `[ ]` or `[?]`
+    row `backlog drop --project P N` (any other mark, the stop line or no row `400 invalid`); a `drop` that another
+    item not `[x]` waits for (`#N` or `P#N` in its `After`, project ignoring case) is `409 waited_on` with `waiting`
+    in Project order. `title` runs `backlog title --project P N -- <title>`. `story`, `note` and `category` need an
+    item not `[x]` with a story text in memory (else `400 invalid`) and the request's `storyVersion` equal to that
+    text's (else `409 changed`): `story` runs `backlog story --project P --expect-story=<storyVersion> N` with the
+    markdown on stdin, `note` `backlog note --project P N -- <note>`, `category` `category --project P N <name>`
+    (the item's current category is `400 invalid`). `capture` runs `backlog capture --project P --title=<title>
+    --text=<text> --note=<CaptureNote>`. `add` with a category runs `add --project P [--top] -- <json>`
+    (`GithubChange.AddJson`: one object with `title`, `category`, `what`, `why` and `story` when given); without one
+    it is `409 refused` with a message to choose a category. None of them reads or writes the project's `backlog.md`
+    or `backlog/`.
   - Write answers: exit 0 is `200` with `committed` and `pushed` true and the re-read's `version` (`""` with
     `warning: "github_failed"` when the re-read failed); exit 1 `409 refused`; exit 6 or 11 `409 changed`; any
     other exit or the `WriteTimeout` of 120 s `502 github_failed`. Each has a `message` (the cleaned last stderr
     line or a fixed text), which `edit.js` shows after its fixed text. When the `stop` of a two-call `place`
     fails, its exit sets the answer and the re-read still runs.
-  - `approve`, `done`, `drop`, `add`, `capture`, `title`, `story`, `note` and `category` are `409
-    github_backlog` and run nothing.
   - `/api/story?project=P&number=N` answers from memory and never runs job.py: `200` with `project`, `number`,
     `title`, `markdown` (the cleaned story), `blocks`, `storyVersion` (SHA-256 of its UTF-8 bytes) and
     `category` when exactly one item #N has a story; `404` with `reason: "github_backlog"` when it has none; the
@@ -176,8 +193,12 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     no process starts. Register it there and nowhere later: a later registration would win instead. Its `Run`
     gets the argument list and a token that is cancelled at the timeout or when the host stops, and returns a
     `JobPyResult` (`ExitCode`, `Stdout`, `Stderr`, `TimedOut`; `JobPyResult.Timeout` for a run that timed out).
-    The arguments can hold backlog text (item numbers, project names), so a runner is trusted app code like any
-    other service the app registers; it should not log or send them elsewhere.
+    A write with standard input (`backlog story`) calls `Run(arguments, input, cancellation)`; its default answers
+    exit `-1` with `Stderr` "this runner takes no input" (`502 github_failed`) without running anything, so a
+    runner that should take stories overrides it. `ProcessJobPyRunner` writes the input to job.py's stdin as UTF-8
+    without BOM and closes it; without input stdin is closed at once.
+    The arguments and the input can hold backlog text (item numbers, project names, titles, stories), so a runner
+    is trusted app code like any other service the app registers; it should not log or send them elsewhere.
 
 The module needs `CaptureNote` (one line; missing or multi-line throws `ArgumentException`).
 

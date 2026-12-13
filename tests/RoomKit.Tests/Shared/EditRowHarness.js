@@ -4,7 +4,8 @@
 // element, confirm, authFetch and the app.js helpers it calls), builds the edit row of a [?], [ ], [h] and [x] line,
 // clicks Drop with confirm answering false and then true (and on 409 waited_on answers with and without waiting item
 // numbers, and on GitHub backlog refusals with and without a message), and prints the buttons, the confirm texts,
-// the requests and the edit notice text as one JSON line.
+// the requests and the edit notice text as one JSON line. It also builds the Add form, prints its Category options
+// and submits it without and with a chosen category.
 // Usage: node EditRowHarness.js <scenario.json>, where the file holds { "wwwroot": "<folder>" }. No timer and no
 // network: authFetch answers from a script, and every wait is on the promise changeAndReload returned.
 
@@ -44,6 +45,20 @@ function fakeElement(tag, className, text) {
       }
     },
   };
+  if (tag === "select") {
+    // As in a browser: the value is the selected option's (else the first option's); setting it selects that option.
+    Object.defineProperty(item, "value", {
+      get() {
+        const chosen = item.children.find((option) => option.selected) || item.children[0];
+        return chosen ? chosen.value : "";
+      },
+      set(value) {
+        for (const option of item.children) {
+          option.selected = option.value === value;
+        }
+      },
+    });
+  }
   item.classList = {
     toggle(name, on) {
       const names = item.className.split(" ").filter((part) => part !== "" && part !== name);
@@ -86,6 +101,7 @@ const sandbox = {
     },
   },
   element: fakeElement,
+  Categories: ["feature", "bug", "security", "ux", "ui", "tidy-up", "test", "ci", "docs"],
   asText: (value) => (typeof value === "string" ? value : ""),
   asNumber: (value) => (typeof value === "number" && Number.isInteger(value) ? value : null),
   titleText: (value) => (typeof value === "string" ? value : ""),
@@ -182,6 +198,34 @@ async function clickDrop(mark, answer, reply) {
   result.githubBacklogNoMessage = await refusal(409, { error: "github_backlog" });
   result.unknownMessage = await refusal(500, { error: "other", message: "  boom  " });
   result.messageNotString = await refusal(409, { error: "refused", message: { text: "no" } });
+  // The Add form: its Category select, then one submit with "No category" and one with "bug" chosen.
+  const details = context.addForm("Alpha", "v1");
+  const form = details.children[1];
+  const controls = form.children.filter((child) => child.tag === "label").map((label) => ({
+    label: label.children[0].textContent,
+    control: label.children[1],
+  }));
+  const control = (text) => controls.find((item) => item.label === text).control;
+  const category = control("Category");
+  result.addLabels = controls.map((item) => item.label);
+  result.addCategories = category.children.map((option) => ({
+    text: option.textContent,
+    value: option.value,
+    selected: option.selected === true,
+  }));
+  control("Title").value = "New";
+  control("What").value = "The what.";
+  control("Why").value = "The why.";
+  const submit = async () => {
+    const start = { requests: requests.length, pending: pending.length };
+    answers.push({ status: 200, body: { committed: true, pushed: false, version: "v2" } });
+    form.listeners.submit[0]({ preventDefault() {} });
+    await Promise.all(pending.slice(start.pending));
+    return requests.slice(start.requests).map((request) => request.body);
+  };
+  result.addWithout = await submit();
+  category.value = "bug";
+  result.addWith = await submit();
   process.stdout.write(JSON.stringify(result) + "\n");
 })().catch((error) => {
   process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");
