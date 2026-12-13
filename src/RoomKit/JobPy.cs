@@ -22,6 +22,15 @@ public interface IJobPyRunner
     /// <paramref name="cancellation"/> is cancelled the run stops: the process is killed and the call returns a
     /// timed-out result or throws <see cref="OperationCanceledException"/>.</summary>
     public Task<JobPyResult> Run(IReadOnlyList<string> arguments, CancellationToken cancellation);
+
+    /// <summary>Runs job.py with <paramref name="arguments"/> (no shell) and <paramref name="input"/> as its standard
+    /// input (UTF-8 without BOM, then closed), under the same rules as <see cref="Run(IReadOnlyList{string},
+    /// CancellationToken)"/>. A runner that does not implement it answers exit <c>-1</c> with stderr
+    /// <c>this runner takes no input</c> and runs nothing.</summary>
+    public Task<JobPyResult> Run(IReadOnlyList<string> arguments, string input, CancellationToken cancellation)
+    {
+        return Task.FromResult(new JobPyResult(-1, "", JobPy.NoInput));
+    }
 }
 
 /// <summary>The <c>job.py</c> rules RoomKit shares: the config key of the interpreter, the named timeouts, the bounded
@@ -35,8 +44,13 @@ internal static partial class JobPy
     /// <summary>The longest a <c>backlog show</c> may run.</summary>
     public static readonly TimeSpan ShowTimeout = TimeSpan.FromSeconds(60);
 
-    /// <summary>The longest a write (<c>backlog move</c>, <c>backlog stop</c>, <c>unstop</c>) may run.</summary>
+    /// <summary>The longest a write (<c>backlog move|stop|approve|done|drop|title|story|note|capture</c>,
+    /// <c>unstop</c>, <c>add</c>, <c>category</c>) may run.</summary>
     public static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(120);
+
+    /// <summary>The stderr of a runner that takes no standard input
+    /// (<see cref="IJobPyRunner.Run(IReadOnlyList{string}, string, CancellationToken)"/>).</summary>
+    public const string NoInput = "this runner takes no input";
 
     /// <summary>Most characters of an <c>error</c> or <c>message</c> taken from job.py's stderr.</summary>
     public const int MaxMessageLength = 300;
@@ -56,14 +70,29 @@ internal static partial class JobPy
     /// <summary>Runs job.py through <paramref name="runner"/> with a timeout on <paramref name="time"/>; a run past it
     /// (or cancelled by <paramref name="stopping"/>) comes back as <see cref="JobPyResult.Timeout"/>, never as an
     /// exception.</summary>
-    public static async Task<JobPyResult> Run(
+    public static Task<JobPyResult> Run(
         IJobPyRunner runner, TimeProvider time, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken stopping)
+    {
+        return Run(runner, time, arguments, null, timeout, stopping);
+    }
+
+    /// <summary>Like <see cref="Run(IJobPyRunner, TimeProvider, IReadOnlyList{string}, TimeSpan,
+    /// CancellationToken)"/>, with <paramref name="input"/> as the standard input when it is not <c>null</c>.</summary>
+    public static async Task<JobPyResult> Run(
+        IJobPyRunner runner,
+        TimeProvider time,
+        IReadOnlyList<string> arguments,
+        string? input,
+        TimeSpan timeout,
+        CancellationToken stopping)
     {
         using CancellationTokenSource limit = new(timeout, time);
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, stopping);
         try
         {
-            return await runner.Run(arguments, linked.Token);
+            return input is null
+                ? await runner.Run(arguments, linked.Token)
+                : await runner.Run(arguments, input, linked.Token);
         }
         catch (OperationCanceledException)
         {
@@ -111,7 +140,8 @@ internal static partial class JobPy
 }
 
 /// <summary>The real runner: starts the interpreter from <see cref="JobPy.ConfigKey"/> with job.py's path and the
-/// argument list (no shell), in the factory root, with stdin closed. Each output stream is read up to
+/// argument list (no shell), in the factory root, with stdin closed at once or, for a run with input, after that input
+/// is written (UTF-8 without BOM). Each output stream is read up to
 /// <see cref="MaxOutputChars"/> characters (the rest is drained and dropped, which makes the stdout invalid JSON). The
 /// timeout covers the run and the reads of its output (a child that keeps the pipes open after job.py exits); on
 /// cancellation the process tree is killed.</summary>
@@ -130,12 +160,23 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
         interpreter = JobPy.Interpreter(configuration[JobPy.ConfigKey]);
     }
 
-    public async Task<JobPyResult> Run(IReadOnlyList<string> arguments, CancellationToken cancellation)
+    public Task<JobPyResult> Run(IReadOnlyList<string> arguments, CancellationToken cancellation)
+    {
+        return Start(arguments, null, cancellation);
+    }
+
+    public Task<JobPyResult> Run(IReadOnlyList<string> arguments, string input, CancellationToken cancellation)
+    {
+        return Start(arguments, input, cancellation);
+    }
+
+    private async Task<JobPyResult> Start(IReadOnlyList<string> arguments, string? input, CancellationToken cancellation)
     {
         ProcessStartInfo start = new(interpreter)
         {
             WorkingDirectory = root,
             RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -161,11 +202,13 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
             return new JobPyResult(-1, "", "job.py could not be started");
         }
 
-        process.StandardInput.Close();
         Task<string> output = ReadCapped(process.StandardOutput);
         Task<string> error = ReadCapped(process.StandardError);
         try
         {
+            // The outputs are read while the input is written, so a script that prints a lot before it reads
+            // cannot block the write.
+            await WriteInput(process.StandardInput, input, cancellation);
             await process.WaitForExitAsync(cancellation);
 
             // A child job.py left behind can hold the pipes open after it exits: the reads share the bound.
@@ -176,6 +219,33 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
         {
             Kill(process);
             return JobPyResult.Timeout;
+        }
+    }
+
+    /// <summary>Writes <paramref name="input"/> (when there is one) and closes stdin. A script that exits without
+    /// reading it all breaks the pipe; its exit code then tells what happened.</summary>
+    private static async Task WriteInput(StreamWriter stdin, string? input, CancellationToken cancellation)
+    {
+        try
+        {
+            if (input is not null)
+            {
+                await stdin.WriteAsync(input.AsMemory(), cancellation);
+                await stdin.FlushAsync(cancellation);
+            }
+        }
+        catch (IOException)
+        {
+            // The script closed its stdin early.
+        }
+
+        try
+        {
+            stdin.Close();
+        }
+        catch (IOException)
+        {
+            // The pipe is already broken.
         }
     }
 
