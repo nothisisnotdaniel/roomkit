@@ -19,9 +19,10 @@ internal sealed record StoryResponse(
 /// <summary><c>GET /api/story?project=&lt;name&gt;&amp;number=&lt;N&gt;</c>: one numbered backlog item's story as a
 /// block tree. Only <c>project</c> (matched exactly against the discovered projects) and <c>number</c> are read;
 /// the file path comes from the backlog line. Every refusal is the same fixed 404, except a project whose backlog is
-/// on GitHub (<see cref="GithubBacklogRows"/>): its story comes from the <see cref="GithubBacklogWatcher"/>'s memory
-/// without reading any file or running job.py. An item there without a story gets <see cref="GithubBody"/> (404,
-/// <c>reason: "github_backlog"</c>), and a backlog still loading or failed a 503 with its reason.</summary>
+/// on GitHub (<see cref="GithubBacklogRows"/>, <c>factory</c> too when its row says github): its story comes from the
+/// <see cref="GithubBacklogWatcher"/>'s memory without reading any file or running job.py. An item there without a
+/// story gets <see cref="GithubBody"/> (404, <c>reason: "github_backlog"</c>), and a backlog still loading or failed a
+/// 503 with its reason.</summary>
 internal static partial class StoryEndpoint
 {
     public const string Route = "/api/story";

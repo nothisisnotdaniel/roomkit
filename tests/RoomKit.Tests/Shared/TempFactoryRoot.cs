@@ -84,6 +84,36 @@ internal sealed class TempFactoryRoot : IDisposable
         Git(folder, "commit", "-q", "-m", "init");
     }
 
+    /// <summary>The develop worktree <see cref="AddFactoryDevelop"/> makes, inside the root.</summary>
+    public string FactoryDevelopPath => System.IO.Path.Combine(Path, ".develop");
+
+    /// <summary>Makes the root a git repo on <c>main</c> (its <c>factory/backlog.md</c> is
+    /// <paramref name="rootBacklog"/>) and adds a worktree of it on <c>develop</c> at <see cref="FactoryDevelopPath"/>
+    /// with <paramref name="developBacklog"/> as <c>factory/backlog.md</c> and, when given, one story file in
+    /// <c>factory/backlog/</c>, committed there. Returns the worktree's path; the app finds it through its own
+    /// <c>FactoryBacklog</c> registration.</summary>
+    public string AddFactoryDevelop(
+        string rootBacklog, string developBacklog, string? storyFile = null, string? story = null)
+    {
+        string factory = System.IO.Path.Combine(Path, "factory");
+        Directory.CreateDirectory(factory);
+        File.WriteAllText(System.IO.Path.Combine(factory, "backlog.md"), rootBacklog);
+        InitGit(Path, "main");
+        string develop = FactoryDevelopPath;
+        Git(Path, "worktree", "add", "-q", "-b", "develop", develop);
+        string developFactory = System.IO.Path.Combine(develop, "factory");
+        Directory.CreateDirectory(developFactory);
+        File.WriteAllText(System.IO.Path.Combine(developFactory, "backlog.md"), developBacklog);
+        if (storyFile is not null && story is not null)
+        {
+            AddStory(developFactory, storyFile, story);
+        }
+
+        Git(develop, "add", "-A");
+        Git(develop, "commit", "-q", "-m", "develop backlog");
+        return develop;
+    }
+
     /// <summary>Seeds a local bare origin under the fixture's <c>.remotes</c> folder.</summary>
     public string AddBareRemote(string folder)
     {

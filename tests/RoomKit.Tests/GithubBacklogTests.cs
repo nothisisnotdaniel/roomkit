@@ -15,7 +15,8 @@ public sealed class GithubBacklogTests : IDisposable
 {
     private const string Project = "Gamma";
 
-    private const string GithubRows = "{\"Gamma\":{\"backlog\":\"github\"},\"factory\":{\"backlog\":\"github\"},\"Alpha\":{}}";
+    // No factory row: the factory's own GitHub backlog has its own tests (FactoryGithubBacklogTests).
+    private const string GithubRows = "{\"Gamma\":{\"backlog\":\"github\"},\"Alpha\":{}}";
 
     // Rows: 0 #10, 1 #11, 2 stop, 3 #12 [?], 4 #13, 5 #14.
     private static readonly string Items =
@@ -1097,7 +1098,7 @@ public sealed class GithubBacklogTests : IDisposable
     [Theory]
     [InlineData(null)]
     [InlineData("not json")]
-    [InlineData("{\"Alpha\":{\"backlog\":\"files\"},\"factory\":{\"backlog\":\"github\"}}")]
+    [InlineData("{\"Alpha\":{\"backlog\":\"files\"},\"factory\":{\"backlog\":\"files\"}}")]
     public async Task FileProjects_NeverRunJobPy(string? projectsJson)
     {
         File.Delete(Path.Combine(root.Path, "factory", "projects.json"));
@@ -1142,13 +1143,24 @@ public sealed class GithubBacklogTests : IDisposable
     }
 
     [Fact]
-    public void Rows_ReadOnlyGithubRowsAndNeverTheFactory()
+    public void Rows_ReadOnlyGithubRowsAndTheFactoryOnlyWhenItSaysGithub()
     {
         Assert.Equal(["Gamma"], GithubBacklogRows.Read(root.Path).Order(StringComparer.Ordinal));
         root.WriteProjectsJson("[1,2]");
         Assert.Empty(GithubBacklogRows.Read(root.Path));
         root.WriteProjectsJson("﻿{\"Gamma\":{\"backlog\":\"GitHub\"},\"Beta\":{\"backlog\":\"github\"}}");
         Assert.Equal(["Beta"], GithubBacklogRows.Read(root.Path));
+
+        // The factory row counts exactly like a project's.
+        root.WriteProjectsJson("{\"factory\":{\"backlog\":\"github\"}}");
+        Assert.Equal(["factory"], GithubBacklogRows.Read(root.Path));
+        root.WriteProjectsJson("{\"Gamma\":{\"backlog\":\"github\"},\"factory\":{\"backlog\":\"github\"},\"Alpha\":{}}");
+        Assert.Equal(["Gamma", "factory"], GithubBacklogRows.Read(root.Path).Order(StringComparer.Ordinal));
+        foreach (string row in new[] { "{\"backlog\":\"files\"}", "{\"backlog\":\"GitHub\"}", "{}", "\"github\"", "[\"github\"]" })
+        {
+            root.WriteProjectsJson("{\"Gamma\":{\"backlog\":\"github\"},\"factory\":" + row + "}");
+            Assert.Equal(["Gamma"], GithubBacklogRows.Read(root.Path));
+        }
     }
 
     [Fact]
@@ -1303,7 +1315,7 @@ public sealed class GithubBacklogTests : IDisposable
         return entry.Line + ":" + entry.Number + ":" + entry.Mark + ":" + entry.Title;
     }
 
-    private static string Item(
+    internal static string Item(
         int number, string mark, string title, string? after = null, string? category = null, string? job = null,
         string? story = null)
     {
@@ -1325,25 +1337,25 @@ public sealed class GithubBacklogTests : IDisposable
         return text.ToString();
     }
 
-    private static string Json(string items, string stop, string fetched = "2026-12-12T00:00:00Z")
+    internal static string Json(string items, string stop, string fetched = "2026-12-12T00:00:00Z")
     {
         return "{\"project\":\"Gamma\",\"fetched\":\"" + fetched + "\",\"items\":[" + items + "],\"stop\":" + stop + "}";
     }
 
     /// <summary>The expected version: SHA-256 of the compact <c>items</c> and <c>stop</c>.</summary>
-    private static string Version(string items, string stop)
+    internal static string Version(string items, string stop)
     {
         return Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes("{\"items\":[" + items + "],\"stop\":" + stop + "}")));
     }
 
-    private static Func<IReadOnlyList<string>, CancellationToken, Task<JobPyResult>> Show(string stdout)
+    internal static Func<IReadOnlyList<string>, CancellationToken, Task<JobPyResult>> Show(string stdout)
     {
         return (arguments, _) => FakeJobPy.IsShow(arguments) ? FakeJobPy.Exit(0, stdout) : FakeJobPy.Exit(0);
     }
 
     /// <summary>Starts the app and waits for the watcher's first round.</summary>
-    private static async Task<HttpClient> Started(SampleServerFactory factory)
+    internal static async Task<HttpClient> Started(SampleServerFactory factory)
     {
         HttpClient client = await factory.TokenClient();
         await factory.Services.GetRequiredService<GithubBacklogWatcher>().FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
@@ -1351,7 +1363,7 @@ public sealed class GithubBacklogTests : IDisposable
     }
 
     /// <summary>Fires the 30 s timers and waits for the round the watcher's started.</summary>
-    private static async Task Tick(SampleServerFactory factory)
+    internal static async Task Tick(SampleServerFactory factory)
     {
         GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
         // The timer callback stores the round it starts before Fire returns.
@@ -1359,14 +1371,14 @@ public sealed class GithubBacklogTests : IDisposable
         await watcher.LastRound.WaitAsync(FakeUpdateHandler.WaitLimit);
     }
 
-    private static async Task<JsonElement> Entry(HttpClient client, string name)
+    internal static async Task<JsonElement> Entry(HttpClient client, string name)
     {
         using JsonDocument json = JsonDocument.Parse(await client.GetStringAsync("/api/backlogs"));
         return json.RootElement.GetProperty("projects").EnumerateArray()
             .Single(project => project.GetProperty("name").GetString() == name).Clone();
     }
 
-    private static List<string> Rows(JsonElement project, string group)
+    internal static List<string> Rows(JsonElement project, string group)
     {
         return project.GetProperty(group).EnumerateArray()
             .Select(entry => entry.GetProperty("line").GetInt32() + ":" + entry.GetProperty("number").GetInt32() + ":"
@@ -1411,7 +1423,7 @@ public sealed class GithubBacklogTests : IDisposable
         return client.PostAsync("/api/backlog/change", PushTestData.Json(body));
     }
 
-    private static async Task<string?> ErrorOf(HttpResponseMessage response)
+    internal static async Task<string?> ErrorOf(HttpResponseMessage response)
     {
         using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("error").GetString();
