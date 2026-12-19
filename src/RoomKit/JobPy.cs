@@ -281,8 +281,9 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
 }
 
 /// <summary>Which projects keep their backlog on GitHub: the rows of <c>factory/projects.json</c> whose
-/// <c>backlog</c> is exactly <c>"github"</c> (the <c>factory</c> row never counts). A missing, unreadable, over-large
-/// or invalid file counts every project as a file backlog.</summary>
+/// <c>backlog</c> is exactly <c>"github"</c>, the <c>factory</c> row too (the factory's own backlog then is a GitHub
+/// backlog, read through <c>backlog show --project factory</c>). A missing, unreadable, over-large or invalid file
+/// counts every project, and the factory, as a file backlog.</summary>
 internal static class GithubBacklogRows
 {
     public const long MaxBytes = 1024 * 1024;
@@ -315,8 +316,7 @@ internal static class GithubBacklogRows
                 if (row.Value.ValueKind == JsonValueKind.Object
                     && row.Value.TryGetProperty("backlog", out JsonElement backlog)
                     && backlog.ValueKind == JsonValueKind.String
-                    && string.Equals(backlog.GetString(), "github", StringComparison.Ordinal)
-                    && !string.Equals(row.Name, FactoryBacklog.Name, StringComparison.Ordinal))
+                    && string.Equals(backlog.GetString(), "github", StringComparison.Ordinal))
                 {
                     names.Add(row.Name);
                 }

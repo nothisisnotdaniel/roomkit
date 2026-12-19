@@ -150,7 +150,8 @@ public sealed class GithubBacklogs
 }
 
 /// <summary>Keeps the backlog of every GitHub project (a <c>projects.json</c> row with <c>"backlog": "github"</c> that
-/// is also a <see cref="ProjectFinder"/> folder) in memory, so requests never run job.py. <see cref="StartAsync"/>
+/// is also a <see cref="ProjectFinder"/> folder, and the factory's own backlog when its <c>factory</c> row says
+/// github) in memory, so requests never run job.py. <see cref="StartAsync"/>
 /// starts a first round without waiting for it; then a timer on the <see cref="TimeProvider"/> starts one every
 /// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project P --stories</c> once
 /// for each project, one at a time, and skips a project whose read is still running; a round asked for while one
@@ -277,8 +278,9 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
         return JobPy.Run(runner, time, arguments, input, JobPy.WriteTimeout, stopping.Token);
     }
 
-    /// <summary>One round: every GitHub project in name order, one at a time. A round asked for while one runs is
-    /// skipped. Never throws.</summary>
+    /// <summary>One round: every GitHub project in name order, one at a time, the <c>factory</c> row among them
+    /// (it is no <see cref="ProjectFinder"/> folder). A round asked for while one runs is skipped. Never
+    /// throws.</summary>
     internal async Task Round()
     {
         if (!await rounds.WaitAsync(0))
@@ -293,7 +295,9 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
             {
                 HashSet<string> folders = new(
                     ProjectFinder.Find(root.Path).Select(project => project.Name), StringComparer.Ordinal);
-                names = [.. GithubBacklogRows.Read(root.Path).Where(folders.Contains).Order(StringComparer.Ordinal)];
+                names = [.. GithubBacklogRows.Read(root.Path)
+                    .Where(name => folders.Contains(name) || string.Equals(name, FactoryBacklog.Name, StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal)];
             }
             catch (Exception)
             {

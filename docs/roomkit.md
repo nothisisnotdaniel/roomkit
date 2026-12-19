@@ -34,7 +34,9 @@ The public types are few. Most of the code is `internal`. The public ones are:
   `MoveDirection`, `EditableText`, `BacklogWorktree`, `WorktreeState`, `ProjectBacklog`, `BacklogsEndpoint`,
   `BacklogsResponse`, `PlanItem`, `PlanDependency` and `BlockedItem`.
 - The factory's own backlog in its develop worktree: `FactoryBacklog` (the folder from `FACTORY_DEVELOP_DIR`, else
-  `<root>-factory-develop`, checked against `git worktree list`) and `FactorySource` (where it is read, or why not).
+  `<root>-factory-develop`, checked against `git worktree list`) and `FactorySource` (where it is read, or why
+  not). When the `factory` row of `factory/projects.json` says `"backlog": "github"`, the factory's backlog is a
+  GitHub backlog instead (see GitHub backlogs below) and the develop worktree is neither read nor written.
 - Stories: `StoryMarkdown`, `StoryBlock` and `StoryInline`.
 - Projects and git: `ProjectFinder`, `ProjectFolder`, `ProjectGit` and `GitResult`.
 - Changes: `ChangeFingerprint`, `ChangesResponse` and `ProjectChanges`.
@@ -111,13 +113,18 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
 - GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has
-  `"backlog": "github"` (exactly; never the `factory` row) reads its backlog through
-  `<FactoryRoot>/factory/tools/job.py backlog show --project P --stories`, run with an argument list (no shell) in
-  the factory root by the interpreter in config key `FACTORY_PYTHON` (default `python3`, `python` on Windows). A
-  missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file backlogs (and
-  the factory's own) keep the file paths; job.py is never run for them. job.py runs with RoomKit's whole
-  environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment are trusted operator
-  input, like the factory root itself.
+  `"backlog": "github"` (exactly) reads its backlog through `<FactoryRoot>/factory/tools/job.py backlog show
+  --project P --stories`, run with an argument list (no shell) in the factory root by the interpreter in config
+  key `FACTORY_PYTHON` (default `python3`, `python` on Windows). The `factory` row counts the same way: then the
+  factory's own backlog is read through `backlog show --project factory --stories` in each round (it is no
+  `ProjectFinder` folder), its `/api/backlogs` entry (still the last one), `/api/story?project=factory` and
+  `/api/backlog/change` with `project: "factory"` use that memory and job.py like a GitHub project's, and the
+  develop worktree, the root checkout and the `backlog` branch are left alone, also while a factory job runs.
+  `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, `/api/changes` and the push source still list only the
+  projects. A missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file
+  backlogs (and the factory's own without a github row) keep the file paths; job.py is never run for them. job.py
+  runs with RoomKit's whole environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that
+  environment are trusted operator input, like the factory root itself.
   - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
     timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
     memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
@@ -177,16 +184,17 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     "loading"}` before the first read and `503` with `reason: "github_failed"` and `message` (the entry's error)
     after a failed one. Hosts render the text, never as HTML.
   - Reading from an app: get `GithubBacklogReader` from the app's services (the module registers it).
-    `State(project)` gives a `GithubBacklog` and `Snapshot()` a `GithubBacklogs` (`IsGithub(project)`,
-    `State(project)` and `Read(folder)`, a `BacklogFile` with no bytes for a ready GitHub project, else the
-    project's `backlog.md`). Neither runs job.py: both read the watcher's memory and `projects.json` only, so
-    they never change the 30 s schedule. A `GithubBacklog` has `State` (`GithubReadState`): `Loading` before the
-    first read finished (also for a project that is no GitHub row; `Reason` `"loading"`), `Ready` (`Backlog`
-    and `Version`, the same version `/api/backlogs` shows) or `Failed` (`Reason` `"github_failed"`, `Error` the
-    same cleaned, masked line `/api/backlogs` shows); `Backlog`, `Version` and `Error` are `null` where they do
-    not apply. A ready `Backlog` holds the items in its groups by mark, each with `Number`, `Mark`, the cleaned
-    `Title`, `Category`, its `After` dependencies and `Line` (its row index); `Story` is always `null` (it
-    is a file path; the text is served by `/api/story`), and `Backlog.StopLine` is the JSON's `stop`.
+    `State(project)` gives a `GithubBacklog` and `Snapshot()` a `GithubBacklogs` (`IsGithub(project)`, also true
+    for `factory` when its row says github, `State(project)` and `Read(folder)`, a `BacklogFile` with no bytes for
+    a ready GitHub project, else the project's `backlog.md`). Neither runs job.py: both read the watcher's memory
+    and `projects.json` only, so they never change the 30 s schedule. A `GithubBacklog` has `State`
+    (`GithubReadState`): `Loading` before the first read finished (also for a project that is no GitHub row;
+    `Reason` `"loading"`), `Ready` (`Backlog` and `Version`, the same version `/api/backlogs` shows) or `Failed`
+    (`Reason` `"github_failed"`, `Error` the same cleaned, masked line `/api/backlogs` shows); `Backlog`,
+    `Version` and `Error` are `null` where they do not apply. A ready `Backlog` holds the items in its groups by
+    mark, each with `Number`, `Mark`, the cleaned `Title`, `Category`, its `After` dependencies and `Line` (its
+    row index); `Story` is always `null` (it is a file path; the text is served by `/api/story`), and
+    `Backlog.StopLine` is the JSON's `stop`.
   - Faking job.py: the module registers the real `IJobPyRunner` before the app's `RoomServices` hook runs, and
     the watcher gets the last registration. An app (or its tests) that registers its own `IJobPyRunner` in that
     hook (`services.Services.AddSingleton<IJobPyRunner>(fake)`) has every `backlog show` and write go to it, and

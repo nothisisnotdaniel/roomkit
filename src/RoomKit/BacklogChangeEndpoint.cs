@@ -69,7 +69,8 @@ internal sealed record ChangePlan(
 /// files), committed on <c>develop</c> and pushed when there is an <c>origin</c>, or, while a job has the checkout on
 /// another branch, committed on the local <c>backlog</c> branch in the server's <see cref="BacklogWorktree"/>. The
 /// project is matched against <see cref="ProjectFinder"/>; every path comes from the backlog line, never from the
-/// request. A project whose backlog is on GitHub goes through <see cref="GithubChange"/> instead.</summary>
+/// request. A project whose backlog is on GitHub, and the factory's own when its <c>factory</c> row says github, goes
+/// through <see cref="GithubChange"/> instead.</summary>
 internal static class BacklogChangeEndpoint
 {
     public const string Route = "/api/backlog/change";
@@ -144,8 +145,10 @@ internal static class BacklogChangeEndpoint
                 return Error(StatusCodes.Status400BadRequest, Invalid);
             }
 
+            // The factory's own backlog is a GitHub backlog when its row says so: then no develop worktree, root
+            // checkout or backlog branch is touched.
             GithubBacklogs githubBacklogs = github.Snapshot();
-            if (!isFactory && githubBacklogs.IsGithub(project!.Name))
+            if (githubBacklogs.IsGithub(isFactory ? FactoryBacklog.Name : project!.Name))
             {
                 return await GithubChange.Change(github, writeLock, request, context.RequestAborted);
             }

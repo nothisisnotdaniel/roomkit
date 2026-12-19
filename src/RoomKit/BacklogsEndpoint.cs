@@ -52,9 +52,9 @@ public sealed record ProjectBacklog(
 public sealed record BacklogsResponse(IReadOnlyList<ProjectBacklog> Projects);
 
 /// <summary><c>GET /api/backlogs</c>: every project's backlog, grouped by mark, then the factory's own
-/// (<see cref="FactoryBacklog"/>) as <c>factory</c>. A GitHub backlog comes from the
-/// <see cref="GithubBacklogWatcher"/>'s memory, never from its files or job.py. Read-only, no route
-/// parameters.</summary>
+/// (<see cref="FactoryBacklog"/>) as <c>factory</c>. A GitHub backlog, the factory's too when its <c>factory</c> row
+/// says github, comes from the <see cref="GithubBacklogWatcher"/>'s memory, never from its files, git or job.py.
+/// Read-only, no route parameters.</summary>
 public static class BacklogsEndpoint
 {
     public const string Route = "/api/backlogs";
@@ -68,10 +68,14 @@ public static class BacklogsEndpoint
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
             GithubBacklogs githubBacklogs = github.Snapshot();
+            // A factory github row makes the factory entry come from memory: its develop worktree is not looked at.
+            FactorySource? factorySource = githubBacklogs.IsGithub(FactoryBacklog.Name)
+                ? null
+                : await BacklogSource.ForFactory(factory, worktree);
             BacklogsResponse response = Build(
                 projects,
                 await BacklogSource.ForAll(projects, worktree, githubBacklogs),
-                await BacklogSource.ForFactory(factory, worktree),
+                factorySource,
                 githubBacklogs);
             return Results.Json(WithClaims(response, claims, root));
         });
@@ -121,7 +125,8 @@ public static class BacklogsEndpoint
     /// <summary>Like <see cref="Build(IReadOnlyList{ProjectFolder}, IReadOnlyList{ProjectFolder}, FactorySource?)"/>;
     /// a project that is a GitHub row of <paramref name="github"/> comes from its memory instead of its files: its
     /// backlog and version when ready, else unreadable with its reason and error. Its categories come from the
-    /// JSON.</summary>
+    /// JSON. When <c>factory</c> is a GitHub row of <paramref name="github"/>, the <c>factory</c> entry comes from its
+    /// memory the same way and <paramref name="factory"/> is not used.</summary>
     internal static BacklogsResponse Build(
         IReadOnlyList<ProjectFolder> projectList,
         IReadOnlyList<ProjectFolder> sources,
@@ -143,7 +148,13 @@ public static class BacklogsEndpoint
             read.Add((source, BacklogReader.ReadFile(source), BacklogSource.IsPending(projectList[index], source), null, null));
         }
 
-        if (factory is not null)
+        if (github.IsGithub(FactoryBacklog.Name))
+        {
+            ProjectFolder factoryFolder = new(FactoryBacklog.Name, "");
+            GithubBacklog state = github.State(FactoryBacklog.Name);
+            read.Add((factoryFolder, github.Read(factoryFolder), false, state.Reason, state));
+        }
+        else if (factory is not null)
         {
             read.Add(factory.Source is null
                 ? (new ProjectFolder(FactoryBacklog.Name, ""), null, false, factory.Reason, null)
