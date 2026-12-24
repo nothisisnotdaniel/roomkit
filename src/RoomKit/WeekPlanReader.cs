@@ -160,11 +160,20 @@ public sealed partial class WeekPlanReader
         this.jobs = jobs;
     }
 
+    /// <summary>Test seam (#23): called with the full path just before each file read, folder listing and git run
+    /// of <see cref="Answer"/> and <see cref="ResolveJson"/>, after the cancellation check.</summary>
+    internal Action<string>? OnRead { get; set; }
+
     /// <summary>The plans, in name order, with <c>current</c> on the last one whose dates hold
     /// <paramref name="today"/>; <c>null</c> when the plans folder can't be listed.</summary>
     public IReadOnlyList<WeekEntry>? ListWeeks(DateOnly today)
     {
-        JsonArray? rows = WeekPlans.ListPlans(plansFolder, today);
+        return ListWeeks(today, WeekReads.None);
+    }
+
+    private IReadOnlyList<WeekEntry>? ListWeeks(DateOnly today, WeekReads reads)
+    {
+        JsonArray? rows = WeekPlans.ListPlans(plansFolder, today, reads);
         if (rows is null)
         {
             return null;
@@ -188,14 +197,7 @@ public sealed partial class WeekPlanReader
     {
         try
         {
-            string? path = IsWeek(week) ? WeekPlans.WeekPlan(plansFolder, week) : null;
-            JsonObject? loaded = path is null ? null : WeekPlans.LoadPlan(path);
-            if (path is null || loaded is null)
-            {
-                return null;
-            }
-
-            return await new WeekResolver(root, developDir, jobs).ResolvePlan(loaded, path);
+            return await Resolve(week, new WeekReads(CancellationToken.None, OnRead));
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -204,19 +206,22 @@ public sealed partial class WeekPlanReader
     }
 
     /// <summary>The whole answer for <paramref name="week"/> (<c>null</c>: the current week on
-    /// <paramref name="today"/>). Never throws: a malformed week is <c>400</c> <see cref="InvalidBody"/>, a week
-    /// that is not listed <c>404</c> <see cref="NoPlanBody"/>, and any failure <c>502</c>
-    /// <see cref="FailedBody"/>.</summary>
-    public async Task<WeekAnswer> Answer(string? week, DateOnly today)
+    /// <paramref name="today"/>). A malformed week is <c>400</c> <see cref="InvalidBody"/> before anything is read
+    /// (whatever the token), a week that is not listed <c>404</c> <see cref="NoPlanBody"/>, and any failure
+    /// <c>502</c> <see cref="FailedBody"/>. The token is checked before each file read, folder listing and git run;
+    /// once it is cancelled the next one throws <see cref="OperationCanceledException"/>, the only exception this
+    /// method throws.</summary>
+    public async Task<WeekAnswer> Answer(string? week, DateOnly today, CancellationToken cancellationToken = default)
     {
         if (week is not null && !IsWeek(week))
         {
             return Error(StatusCodes.Status400BadRequest, InvalidBody);
         }
 
+        WeekReads reads = new(cancellationToken, OnRead);
         try
         {
-            IReadOnlyList<WeekEntry>? weeks = ListWeeks(today);
+            IReadOnlyList<WeekEntry>? weeks = ListWeeks(today, reads);
             if (weeks is null)
             {
                 return Failed();
@@ -232,13 +237,14 @@ public sealed partial class WeekPlanReader
                     : Error(StatusCodes.Status404NotFound, NoPlanBody);
             }
 
-            JsonObject? resolved = await ResolveJson(shown);
+            JsonObject? resolved = await Resolve(shown, reads);
             WeekPlan? plan = resolved is null ? null : ReadPlan(resolved.ToJsonString());
             return plan is null
                 ? Failed()
                 : new WeekAnswer(StatusCodes.Status200OK, null, new WeekResponse(weeks, shown, plan));
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not OutOfMemoryException
+            && !(exception is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             return Failed();
         }
@@ -275,6 +281,21 @@ public sealed partial class WeekPlanReader
 
         week = only.Value[0];
         return true;
+    }
+
+    /// <summary>The week's resolved plan, <c>null</c> for a malformed, missing or doubled week or a plan that breaks
+    /// the rules; any other failure, a cancelled token's <see cref="OperationCanceledException"/> included,
+    /// throws.</summary>
+    private async Task<JsonObject?> Resolve(string week, WeekReads reads)
+    {
+        string? path = IsWeek(week) ? WeekPlans.WeekPlan(plansFolder, week, reads) : null;
+        JsonObject? loaded = path is null ? null : WeekPlans.LoadPlan(path, reads);
+        if (path is null || loaded is null)
+        {
+            return null;
+        }
+
+        return await new WeekResolver(root, developDir, jobs, reads).ResolvePlan(loaded, path);
     }
 
     private static WeekAnswer Error(int status, string body)

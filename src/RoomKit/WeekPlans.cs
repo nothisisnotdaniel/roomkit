@@ -9,6 +9,22 @@ namespace RoomKit;
 /// <summary>One plan file name that matches <c>PLAN_NAME</c> with real dates.</summary>
 internal sealed record WeekPlanName(string Name, DateOnly From, DateOnly To);
 
+/// <summary>The check before each read on a week answer's path (#23): <see cref="Before"/> throws
+/// <see cref="OperationCanceledException"/> once the token is cancelled, else tells the test seam the full path it is
+/// about to read. The reads are synchronous, so a read that has started finishes and the next one throws.</summary>
+internal sealed class WeekReads(CancellationToken token, Action<string>? onRead)
+{
+    /// <summary>No token and no seam: the reads of <see cref="WeekPlanReader.ResolveJson"/> and the plan list.</summary>
+    public static readonly WeekReads None = new(CancellationToken.None, null);
+
+    /// <summary>Throws when the token is cancelled, else reports <paramref name="path"/> to the seam.</summary>
+    public void Before(string path)
+    {
+        token.ThrowIfCancellationRequested();
+        onRead?.Invoke(path);
+    }
+}
+
 /// <summary>The weekly plan files (#21), read the way the factory's <c>job.py week</c> reads them (factory #102,
 /// #129): the plans folder and its names, the one plan of a week, and the plan checked field by field. Each member
 /// copies the job.py function or constant named in its <c>job.py:</c> comment; keep them in step (the
@@ -62,8 +78,9 @@ internal static partial class WeekPlans
 
     /// job.py: plan_names — every name in the folder (files, folders and links alike, as <c>os.listdir</c>) that
     /// fully matches <c>PLAN_NAME</c> with real dates, in ordinal name order; <c>null</c> without the folder.
-    public static IReadOnlyList<WeekPlanName>? PlanNames(string folder)
+    public static IReadOnlyList<WeekPlanName>? PlanNames(string folder, WeekReads? reads = null)
     {
+        (reads ?? WeekReads.None).Before(folder);
         List<string> names;
         try
         {
@@ -98,9 +115,9 @@ internal static partial class WeekPlans
 
     /// job.py: list_plans (the <c>--list --json</c> rows) — <c>{week, from, to, file, current}</c> per plan, or
     /// <c>null</c> without the folder.
-    public static JsonArray? ListPlans(string folder, DateOnly today)
+    public static JsonArray? ListPlans(string folder, DateOnly today, WeekReads? reads = null)
     {
-        IReadOnlyList<WeekPlanName>? plans = PlanNames(folder);
+        IReadOnlyList<WeekPlanName>? plans = PlanNames(folder, reads);
         if (plans is null)
         {
             return null;
@@ -125,14 +142,14 @@ internal static partial class WeekPlans
 
     /// job.py: week_plan — the path of the one plan whose name starts with <c>&lt;week&gt;_</c>; <c>null</c> for a
     /// malformed, missing or doubled week.
-    public static string? WeekPlan(string folder, string week)
+    public static string? WeekPlan(string folder, string week, WeekReads? reads = null)
     {
         if (!WeekPlanReader.IsWeek(week))
         {
             return null;
         }
 
-        IReadOnlyList<WeekPlanName>? plans = PlanNames(folder);
+        IReadOnlyList<WeekPlanName>? plans = PlanNames(folder, reads);
         List<string> names = plans is null
             ? []
             : [.. plans.Select(plan => plan.Name).Where(name => name.StartsWith(week + "_", StringComparison.Ordinal))];
@@ -141,9 +158,9 @@ internal static partial class WeekPlans
 
     /// job.py: load_plan — the checked plan: a regular file (not a link) of at most 1 MiB, UTF-8 with bad bytes
     /// replaced, holding a format-1 plan for its file name; else <c>null</c>.
-    public static JsonObject? LoadPlan(string path)
+    public static JsonObject? LoadPlan(string path, WeekReads? reads = null)
     {
-        string? text = SmallFile(path, PlanFileMax);
+        string? text = SmallFile(path, PlanFileMax, reads);
         if (text is null || ParseJson(text) is not JsonObject plan)
         {
             return null;
@@ -279,8 +296,9 @@ internal static partial class WeekPlans
     /// through <see cref="SafeFileReader"/> (no-follow, regular file, size cap on the open handle). The file sits
     /// directly in its folder, so without a link in its own name it resolves inside it. An empty file gives
     /// <c>null</c> too: every caller then fails as job.py does on empty JSON.
-    public static byte[]? SmallBytes(string path, int limit)
+    public static byte[]? SmallBytes(string path, int limit, WeekReads? reads = null)
     {
+        (reads ?? WeekReads.None).Before(path);
         try
         {
             if (NoFollowStat.Of(path).Kind != PathKind.File)
@@ -300,9 +318,9 @@ internal static partial class WeekPlans
 
     /// job.py: small_file — <see cref="SmallBytes"/> as text: UTF-8 with bad bytes replaced, line ends turned into
     /// <c>\n</c>.
-    public static string? SmallFile(string path, int limit)
+    public static string? SmallFile(string path, int limit, WeekReads? reads = null)
     {
-        byte[]? data = SmallBytes(path, limit);
+        byte[]? data = SmallBytes(path, limit, reads);
         return data is null
             ? null
             : ReplacingUtf8.GetString(data).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
