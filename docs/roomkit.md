@@ -56,6 +56,11 @@ Every RoomKit app gets the core, with no factory root, job format or git:
 - Kestrel on loopback only, the security headers (CSP, `nosniff`), the `Host` check (`421 {"error":"bad_host"}`),
   the method rule (`POST` only on `/api/update/settings`, the four `/api/push/*` routes and the app's own
   `RoomRoutes.MapPost` routes) and the `/api/` token gate (`401`), in that order on every request.
+- While no `--TailnetHost` is set, the first refused request logs one fixed warning (category `RoomKit.HostCheck`,
+  level Warning, `HostCheck.NotConfiguredWarning`) that says to run the server with `--TailnetHost
+  <mac>.<tailnet>.ts.net` or to install it with `launch-agent.sh install --tailnet-host <mac>.<tailnet>.ts.net`.
+  It is logged at most once per built app (concurrent refusals too), never when a tailnet name is set, and never
+  holds the refused `Host` value. The refusal itself does not change.
 - The static files `app.css`, `sw.js`, `token.js` and `push.js`, and the app's own `wwwroot`.
 - The `version` and `token` commands, `/health`, `/api/version`, the update check with `/api/update` and
   `/api/update/settings`, and push (`/api/push`, subscribe, unsubscribe, settings, test).
@@ -323,10 +328,19 @@ declare:
 
 `index.html` loads `<script src="/room.js" defer></script>` as its first script, and `sw.js` starts with
 `importScripts("/room.js");`. The service worker loads shell files network-first (`fetch` with `cache: "no-cache"`;
-the cached copy only when the network fails), so a changed file reaches the app on its next load. Install
-pre-caches the shell past the HTTP cache and calls `skipWaiting()`; activate deletes every other cache and calls
-`clients.claim()`. Raise `CacheVersion` whenever a shell file changes, so old caches are dropped; ControlRoom's
-`ShellCacheLedger` test fails the build when the shell changed without it.
+the cached copy only when the network fails), so a changed file reaches the app on its next load. When the network
+answers a shell file with `421` (a refused address), the worker returns the cached copy when there is one, else the
+`421`, and never caches a `421`, so a phone that had the app still loads it and can show the refusal text below.
+Install pre-caches the shell past the HTTP cache and calls `skipWaiting()`; activate deletes every other cache and
+calls `clients.claim()`. Raise `CacheVersion` whenever a shell file changes, so old caches are dropped; ControlRoom's
+`ShellCacheLedger` test fails the build when the shell changed without it (a host raises it on the RoomKit bump
+that brings this `sw.js` and `token.js`).
+
+When an `authFetch` call is answered `421 {"error":"bad_host"}`, `token.js` shows the fixed text `This server
+doesn't accept this address yet. Set its tailnet name on the server, restart it, then reload.` in a
+`p#host-refused` (class `error`, `role="alert"`) that it creates once as the first child of `body` (no host markup
+change), set with `textContent` only, and the call rejects with `Error("bad_host")`. The token view and the stored
+token stay as they are; any other `421` body is returned to the caller.
 
 ### App badge
 

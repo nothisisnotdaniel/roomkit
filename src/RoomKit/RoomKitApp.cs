@@ -200,12 +200,20 @@ public static class RoomKitApp
         WebApplication app = builder.Build();
         HashSet<string> appPostRoutes = new(StringComparer.Ordinal);
         FrozenSet<string>? postRoutes = null;
+        ILogger hostLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(HostCheck.LogCategory);
+        int notConfiguredLogged = 0;
         app.Use(async (context, next) =>
         {
             context.Response.Headers.ContentSecurityPolicy = ContentSecurityPolicy;
             context.Response.Headers.XContentTypeOptions = "nosniff";
             if (!IsAllowedHost(context.Request, tailnetHost, tailnetPort))
             {
+                // Once per built app, only while no tailnet name is set; a fixed text, never the Host value.
+                if (tailnetHost is null && Interlocked.Exchange(ref notConfiguredLogged, 1) == 0)
+                {
+                    hostLogger.LogWarning(HostCheck.NotConfiguredWarning);
+                }
+
                 await HostCheck.WriteRefused(context.Response);
                 return;
             }

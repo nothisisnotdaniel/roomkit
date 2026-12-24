@@ -9,7 +9,8 @@ namespace RoomKit.Tests;
 /// factory module and without any <c>--FactoryRoot</c>: the token file sits in its own temp folder (deleted on
 /// dispose), pushes go to <see cref="Push"/>, the update check to <see cref="Update"/>, and the clock is
 /// <see cref="Time"/>, whose timers never fire. <paramref name="sources"/> are registered through the public service
-/// hook, then <paramref name="addServices"/> (for example a badge source). Clients send <c>Host: 127.0.0.1:8202</c>.</summary>
+/// hook, then <paramref name="addServices"/> (for example a badge source); <c>extraArgs</c> are added to the command line
+/// (for example <c>--TailnetHost</c>). Clients send <c>Host: 127.0.0.1:8202</c>.</summary>
 internal sealed class CoreServerFactory : IAsyncDisposable
 {
     private readonly TempTokenFolder tokenFolder = new();
@@ -22,6 +23,12 @@ internal sealed class CoreServerFactory : IAsyncDisposable
     }
 
     public CoreServerFactory(Action<RoomServices>? addServices, string environment = "Production", params IPushSource[] sources)
+        : this(addServices, [], environment, sources)
+    {
+    }
+
+    public CoreServerFactory(
+        Action<RoomServices>? addServices, string[] extraArgs, string environment = "Production", params IPushSource[] sources)
     {
         TokenFile = Path.Combine(tokenFolder.Path, "CoreRoom", AccessToken.FileName);
         StringWriter error = new();
@@ -30,6 +37,7 @@ internal sealed class CoreServerFactory : IAsyncDisposable
                 "--" + AccessToken.ConfigKey + "=" + TokenFile,
                 "--environment=" + environment,
                 "--applicationName=" + typeof(CoreServerFactory).Assembly.GetName().Name,
+                .. extraArgs,
             ],
             error,
             CoreRoom.Options,

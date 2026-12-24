@@ -205,6 +205,34 @@ public sealed class BadgeScriptTests : IDisposable
         Assert.Contains("// Push: the payload holds only kind, project, job, stage, version, previous, reason, count and badge.", worker, StringComparison.Ordinal);
     }
 
+    /// <summary>Job 872 AC-10: a shell file answered <c>421</c> comes from the cache when it holds a copy, else the
+    /// <c>421</c> itself is returned, and a <c>421</c> is never cached; a <c>200</c> still replaces the copy.</summary>
+    [Fact]
+    public void ShellRequest_AnsweredMisdirected_ServesTheCachedCopy_AndNeverCachesIt()
+    {
+        using JsonDocument result = Run("shellRefused");
+        JsonElement root = result.RootElement;
+
+        JsonElement cached = root.GetProperty("cached");
+        Assert.Equal(200, cached.GetProperty("status").GetInt32());
+        Assert.Equal("cached shell", cached.GetProperty("body").GetString());
+        Assert.Empty(Strings(cached.GetProperty("puts")));
+        Assert.Equal("cached shell", cached.GetProperty("cachedBody").GetString());
+        Assert.Equal("no-cache", cached.GetProperty("requests")[0].GetProperty("cache").GetString());
+
+        JsonElement empty = root.GetProperty("empty");
+        Assert.Equal(421, empty.GetProperty("status").GetInt32());
+        Assert.Equal("{\"error\":\"bad_host\"}", empty.GetProperty("body").GetString());
+        Assert.Empty(Strings(empty.GetProperty("keys")));
+        Assert.Empty(Strings(empty.GetProperty("puts")));
+
+        JsonElement ok = root.GetProperty("ok");
+        Assert.Equal(200, ok.GetProperty("status").GetInt32());
+        Assert.Equal("fresh shell", ok.GetProperty("body").GetString());
+        Assert.Equal(["/room.js"], Strings(ok.GetProperty("puts")));
+        Assert.Equal("fresh shell", ok.GetProperty("cachedBody").GetString());
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(folder))

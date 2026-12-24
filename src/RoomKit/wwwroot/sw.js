@@ -3,7 +3,8 @@ importScripts("/room.js");
 
 // Caches only the app shell. Backlog, story and job data are never cached, so an unreachable server shows the
 // app's fixed text instead of old data. Shell files load network-first: the cache answers only when the network
-// fails, so an update reaches the app on its next load. A new worker takes over at once and drops every older
+// fails or refuses the address (421, never cached), so an update reaches the app on its next load and a phone that
+// had the app can show its fixed text for a refused address. A new worker takes over at once and drops every older
 // cache. Bump CacheVersion in room.js whenever a shell file changes.
 
 self.addEventListener("install", (event) => {
@@ -44,6 +45,11 @@ async function networkFirst(event) {
     // No network answer (offline or unreachable): the cached copy, else a network error.
     const cached = await cache.match(key);
     return cached || Response.error();
+  }
+  if (response.status === 421) {
+    // The server refused this address: the cached shell when there is one, so the app can say what to do.
+    const cached = await cache.match(key);
+    return cached || response;
   }
   if (response.ok) {
     try {
