@@ -235,6 +235,87 @@ public sealed class SampleRoomTests : IDisposable
     }
 
     [Fact]
+    public async Task PushBadge_AnAppsOwnSourceWinsOverTheModulesDefault()
+    {
+        FakePushBadge badge = new(7);
+        SampleJobFormat.Write(root.Path, "4-feature", "plan", Start);
+        SampleJobFormat.Write(root.Path, "5-other", "wait", Start);
+        await using SampleServerFactory factory = new(root.Path, badge: badge);
+
+        Assert.Same(badge, Assert.Single(factory.Services.GetServices<IPushBadgeSource>()));
+        string body = await NeedsHumanBody(factory);
+
+        Assert.EndsWith(",\"badge\":7}", body, StringComparison.Ordinal);
+        Assert.Equal(1, badge.Calls);
+    }
+
+    [Fact]
+    public async Task PushBadge_AnAppsOwnSourceFromItsServicesWinsOverTheModulesDefault()
+    {
+        FakePushBadge badge = new(7);
+        SampleJobFormat.Write(root.Path, "4-feature", "plan", Start);
+        SampleJobFormat.Write(root.Path, "5-other", "wait", Start);
+        await using SampleServerFactory factory = new(
+            root.Path, addServices: services => services.SetPushBadge(provider =>
+            {
+                badge.BuiltFrom = provider;
+                return badge;
+            }));
+
+        Assert.Same(badge, Assert.Single(factory.Services.GetServices<IPushBadgeSource>()));
+        string body = await NeedsHumanBody(factory);
+
+        Assert.EndsWith(",\"badge\":7}", body, StringComparison.Ordinal);
+        Assert.Equal(1, badge.Calls);
+        Assert.NotNull(badge.BuiltFrom);
+    }
+
+    [Fact]
+    public async Task PushBadge_WithoutAnAppSourceTheModuleSendsTheBlockedJobCount()
+    {
+        SampleJobFormat.Write(root.Path, "1-first", "wait", Start);
+        SampleJobFormat.Write(root.Path, "2-second", "wait", Start);
+        SampleJobFormat.Write(root.Path, "4-feature", "plan", Start);
+        await using SampleServerFactory factory = new(root.Path);
+
+        IPushBadgeSource source = Assert.Single(factory.Services.GetServices<IPushBadgeSource>());
+        Assert.IsType<FactoryPushBadge>(source);
+        HttpClient client = await factory.TokenClient();
+        using PushReceiver receiver = new();
+        (await PushTestData.Subscribe(client, receiver, PushTestData.AppleEndpoint)).Dispose();
+        PushWatcher watcher = factory.Services.GetRequiredService<PushWatcher>();
+        await watcher.Scan();
+
+        SampleJobFormat.Write(root.Path, "4-feature", "wait", Start);
+        PushPayload payload = Assert.Single(await watcher.Scan());
+
+        Assert.Equal(PushPayload.NeedsHuman, payload.Kind);
+        string usual = Encoding.UTF8.GetString(payload.ToJson());
+        PushRequest request = Assert.Single(factory.Push.Requests);
+        Assert.Equal(usual[..^1] + ",\"badge\":3}", receiver.DecryptText(request.Body));
+    }
+
+    /// <summary>Subscribes, moves <c>4-feature</c> from plan to wait and returns the one needs-human push's
+    /// decrypted body.</summary>
+    private async Task<string> NeedsHumanBody(SampleServerFactory factory)
+    {
+        HttpClient client = await factory.TokenClient();
+        using PushReceiver receiver = new();
+        (await PushTestData.Subscribe(client, receiver, PushTestData.AppleEndpoint)).Dispose();
+        PushWatcher watcher = factory.Services.GetRequiredService<PushWatcher>();
+        await watcher.Scan();
+
+        SampleJobFormat.Write(root.Path, "4-feature", "wait", Start);
+        PushPayload payload = Assert.Single(await watcher.Scan());
+
+        Assert.Equal(PushPayload.NeedsHuman, payload.Kind);
+        string usual = Encoding.UTF8.GetString(payload.ToJson());
+        string body = receiver.DecryptText(Assert.Single(factory.Push.Requests).Body);
+        Assert.StartsWith(usual[..^1] + ",", body, StringComparison.Ordinal);
+        return body;
+    }
+
+    [Fact]
     public void Fingerprint_ChangesWhenASampleRecordFileChanges()
     {
         string folder = SampleJobFormat.Write(root.Path, "6-job", "plan", Start);

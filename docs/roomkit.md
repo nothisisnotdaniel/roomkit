@@ -124,6 +124,10 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   of date.` in the search status line until the next good run.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
+- The default push badge: when the app sets no `IPushBadgeSource` of its own, every push carries the number of
+  jobs blocked on the user (a stage in `IJobFormat.BlockedStages`, the in-app badge's rule), at most 999 and 0 when
+  none is blocked. It reads the jobs fresh through `IJobFormat.ReadAll` at each push (no cache), within the 2 s
+  badge timeout (see App badge).
 - GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has `"backlog":
   "github"` (exactly) reads its backlog through `<FactoryRoot>/factory/tools/job.py backlog show --project=P
   --stories`, run with an argument list (no shell) in the factory root by the interpreter in config key
@@ -378,6 +382,11 @@ most 2 s for the count: when that runs out, the token passed to `Current` is can
 `badge` and only the fixed text `Push badge timed out; sent without a badge` is logged (the source's task is left to
 finish on its own and its result is ignored). Without a badge source the payloads are unchanged. A second
 `SetPushBadge` call throws `InvalidOperationException`; `null` throws `ArgumentNullException`.
+
+With the factory module and no app source, the module sets its default badge after the app's hook: every push
+carries the blocked-job count (jobs whose stage is in `IJobFormat.BlockedStages`, read fresh at each push, at most
+999, 0 when none is blocked), so the icon matches the in-app blocked count while the app is closed. An app's own
+`SetPushBadge` wins: the module then adds none, and nothing throws. A core-only app gets no default source.
 
 ```csharp
 return RoomKitApp.Run(args, MyRoomApp.Options, MyRoomApp.Map,

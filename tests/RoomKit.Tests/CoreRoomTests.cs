@@ -312,6 +312,22 @@ public sealed class CoreRoomTests : IDisposable
     }
 
     [Fact]
+    public async Task PushBadge_ACoreAppHasNoBadgeSourceAndItsPayloadsAreUnchanged()
+    {
+        await using CoreServerFactory factory = new();
+        HttpClient client = await factory.TokenClient();
+        using PushReceiver receiver = new();
+        (await PushTestData.Subscribe(client, receiver, PushTestData.AppleEndpoint)).Dispose();
+
+        using HttpResponseMessage test = await client.PostAsync(PushEndpoint.TestRoute, null);
+
+        Assert.Empty(factory.Services.GetServices<IPushBadgeSource>());
+        Assert.Equal(HttpStatusCode.OK, test.StatusCode);
+        PushRequest request = Assert.Single(factory.Push.Requests);
+        Assert.Equal("{\"kind\":\"test\",\"reason\":\"Test notification\"}", receiver.DecryptText(request.Body));
+    }
+
+    [Fact]
     public async Task PushBadge_IsNotAskedWithoutASubscription()
     {
         QueuedPushSource source = new();

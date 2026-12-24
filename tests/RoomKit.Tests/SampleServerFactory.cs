@@ -10,7 +10,8 @@ namespace RoomKit.Tests;
 /// update check to <see cref="Update"/>, job.py to <see cref="JobPy"/>, and the clock is <see cref="Time"/>, whose
 /// timers never fire. Clients send <c>Host: 127.0.0.1:8201</c>. The public service hook registers <see cref="JobPy"/>
 /// first, then sets a given <paramref name="badge"/>, then runs <paramref name="addServices"/>, so a job.py runner that
-/// one registers is the last registration and the watcher gets it.</summary>
+/// one registers is the last registration and the watcher gets it. A given <paramref name="jobs"/> is the module's job
+/// format instead of <see cref="SampleRoom.Jobs"/> (it becomes the process-wide one, so such a test runs alone).</summary>
 internal sealed class SampleServerFactory : IAsyncDisposable
 {
     private readonly TempTokenFolder tokenFolder = new();
@@ -18,7 +19,7 @@ internal sealed class SampleServerFactory : IAsyncDisposable
     private readonly WebApplication app;
 
     public SampleServerFactory(string factoryRoot, string environment = "Production", Action<RoomRoutes>? map = null,
-        IPushBadgeSource? badge = null, Action<RoomServices>? addServices = null)
+        IPushBadgeSource? badge = null, Action<RoomServices>? addServices = null, IJobFormat? jobs = null)
     {
         TokenFile = Path.Combine(tokenFolder.Path, "SampleRoom", AccessToken.FileName);
         StringWriter error = new();
@@ -35,7 +36,7 @@ internal sealed class SampleServerFactory : IAsyncDisposable
             SampleRoom.Options,
             map ?? SampleRoom.Map,
             null,
-            new FactoryModule(SampleRoom.Jobs),
+            new FactoryModule(jobs ?? SampleRoom.Jobs),
             services =>
             {
                 services.Services.AddSingleton<IJobPyRunner>(JobPy);
