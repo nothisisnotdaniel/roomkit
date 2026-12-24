@@ -1298,6 +1298,63 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.True(factory.Services.GetRequiredService<GithubBacklogReader>().State(Project).IsReady);
     }
 
+    // #1-#4 each level, #5 null, #6 no key, #7 unknown, #8 capitalised, #9 a bug item, #10 a number, #11 an object,
+    // #12 a security item with an empty string.
+    private static readonly string SeverityItems = string.Join(",",
+        Item(1, " ", "One", category: "security", severity: "\"low\"", story: "\"# One\\n\""),
+        Item(2, " ", "Two", category: "security", severity: "\"medium\""),
+        Item(3, " ", "Three", category: "security", severity: "\"high\"", story: "\"# Three\\n\""),
+        Item(4, " ", "Four", category: "security", severity: "\"critical\""),
+        Item(5, " ", "Five", category: "security", severity: "null"),
+        Item(6, " ", "Six", category: "security", severity: ""),
+        Item(7, " ", "Seven", category: "security", severity: "\"severe\""),
+        Item(8, " ", "Eight", category: "security", severity: "\"High\""),
+        Item(9, " ", "Nine", category: "bug", severity: "\"high\"", story: "\"# Nine\\n\""),
+        Item(10, " ", "Ten", category: "security", severity: "3"),
+        Item(11, " ", "Eleven", category: "security", severity: "{\"level\":\"high\"}"),
+        Item(12, " ", "Twelve", category: "security", severity: "\"\""));
+
+    private static readonly string[] SeverityRows =
+        ["1:low", "2:medium", "3:high", "4:critical", "5:", "6:", "7:", "8:", "9:", "10:", "11:", "12:"];
+
+    [Fact]
+    public async Task Severity_OfAGithubItem_IsItsValidatedJsonFieldInRowsAndReader()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SeverityItems, "null"));
+        HttpClient client = await Started(factory);
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+
+        JsonElement gamma = await Entry(client, Project);
+        GithubBacklog state = reader.State(Project);
+
+        Assert.True(gamma.GetProperty("readable").GetBoolean());
+        JsonElement[] open = [.. gamma.GetProperty("open").EnumerateArray()];
+        Assert.Equal(SeverityRows, open.Select(row => row.GetProperty("number").GetInt32() + ":"
+            + row.GetProperty("severity").GetString()));
+        Assert.All(open.Skip(4), row => Assert.Equal(JsonValueKind.Null, row.GetProperty("severity").ValueKind));
+        Assert.Equal(GithubReadState.Ready, state.State);
+        Backlog backlog = Assert.IsType<Backlog>(state.Backlog);
+        Assert.Equal(SeverityRows, backlog.Open.Select(entry => entry.Number + ":" + entry.Severity));
+    }
+
+    [Fact]
+    public async Task Severity_OfAGithubItem_IsInItsStory()
+    {
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(SeverityItems, "null"));
+        HttpClient client = await Started(factory);
+
+        foreach ((string number, string? expected) in new[] { ("3", "high"), ("1", "low"), ("9", (string?)null) })
+        {
+            using HttpResponseMessage response = await client.GetAsync("/api/story?project=Gamma&number=" + number);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            JsonElement severity = json.RootElement.GetProperty("severity");
+            Assert.Equal(expected, severity.ValueKind == JsonValueKind.Null ? null : severity.GetString());
+        }
+    }
+
     /// <summary>Local files of the GitHub project with other text: none of it may show.</summary>
     private void AddLocalStories()
     {
@@ -1317,14 +1374,19 @@ public sealed class GithubBacklogTests : IDisposable
 
     internal static string Item(
         int number, string mark, string title, string? after = null, string? category = null, string? job = null,
-        string? story = null)
+        string? story = null, string? severity = null)
     {
         StringBuilder text = new();
         text.Append("{\"number\":").Append(number).Append(",\"mark\":\"").Append(mark).Append("\",\"title\":\"")
             .Append(title).Append('"');
         text.Append(",\"after\":").Append(after is null ? "null" : "\"" + after + "\"");
         text.Append(",\"category\":").Append(category is null ? "null" : "\"" + category + "\"");
-        text.Append(",\"severity\":null");
+        // Raw JSON, like story: a quoted string, a number, an object; a missing key is "".
+        if (severity != "")
+        {
+            text.Append(",\"severity\":").Append(severity ?? "null");
+        }
+
         text.Append(",\"job\":").Append(job is null ? "null" : "\"" + job + "\"");
         text.Append(",\"issue\":").Append(100 + number);
         if (story is not null)

@@ -564,10 +564,22 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
         string cleanJob = job is null ? "" : ClaimWatcher.Clean(job, MaxJobLength);
         string rest = mark == "x" && cleanJob.Length > 0 ? "→ " + cleanJob : "";
         List<BacklogDependency> dependencies = after is null ? [] : BacklogParser.ParseAfter(after);
+        string? validCategory = StoryCategory.IsName(category) ? category : null;
         return new BacklogEntry(title, rest, number, mark, null, dependencies)
         {
-            Category = StoryCategory.IsName(category) ? category : null,
+            Category = validCategory,
+            Severity = SeverityOf(item, validCategory),
         };
+    }
+
+    /// <summary>The item's <c>severity</c> when it is a string, the item's category is <c>security</c> and the value
+    /// is one of <see cref="StorySeverity.Levels"/>; any other value is <c>null</c> and never fails the read.</summary>
+    private static string? SeverityOf(JsonElement item, string? category)
+    {
+        string? severity = Text(item, "severity");
+        return string.Equals(category, "security", StringComparison.Ordinal) && StorySeverity.IsLevel(severity)
+            ? severity
+            : null;
     }
 
     private static string? Text(JsonElement item, string name)

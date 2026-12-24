@@ -5,8 +5,9 @@ using Microsoft.Extensions.Primitives;
 namespace RoomKit;
 
 /// <summary>The <c>GET /api/story</c> response: the block tree, plus the raw <c>Markdown</c> and its
-/// <c>StoryVersion</c> (SHA-256 of the file bytes) for the story editor, and its <c>Category</c>
-/// (<see cref="StoryCategory"/>, <c>null</c> without one).</summary>
+/// <c>StoryVersion</c> (SHA-256 of the file bytes) for the story editor, its <c>Category</c>
+/// (<see cref="StoryCategory"/>, <c>null</c> without one) and its <c>Severity</c> (<see cref="StorySeverity"/>,
+/// <c>null</c> for any story that is not security or has no valid level).</summary>
 internal sealed record StoryResponse(
     string Project,
     int Number,
@@ -14,7 +15,8 @@ internal sealed record StoryResponse(
     IReadOnlyList<StoryBlock> Blocks,
     string Markdown,
     string StoryVersion,
-    string? Category);
+    string? Category,
+    string? Severity);
 
 /// <summary><c>GET /api/story?project=&lt;name&gt;&amp;number=&lt;N&gt;</c>: one numbered backlog item's story as a
 /// block tree. Only <c>project</c> (matched exactly against the discovered projects) and <c>number</c> are read;
@@ -95,7 +97,7 @@ internal static partial class StoryEndpoint
 
         return Results.Json(new StoryResponse(
             project, number, entry.Title, state.Stories.Blocks(number), text,
-            SafeFileReader.Version(Encoding.UTF8.GetBytes(text)), entry.Category));
+            SafeFileReader.Version(Encoding.UTF8.GetBytes(text)), entry.Category, entry.Severity));
     }
 
     private static IResult NotFound()
@@ -157,7 +159,7 @@ internal static partial class StoryEndpoint
         string text = SafeFileReader.Decode(bytes);
         return new StoryResponse(
             project.Name, number, entry.Title, StoryMarkdown.Parse(text), text, SafeFileReader.Version(bytes),
-            StoryCategory.Parse(text));
+            StoryCategory.Parse(text), StorySeverity.Parse(text));
     }
 
     [GeneratedRegex(@"\A[0-9]{1,9}\z", RegexOptions.CultureInvariant)]
