@@ -183,7 +183,7 @@ public static class RoomKitApp
         RoomServices services = new(builder.Services, builder.Configuration);
         if (factory is not null && root is not null)
         {
-            FactoryModule.AddServices(services, root, dataFolder);
+            FactoryModule.AddServices(services, factory, root, dataFolder);
         }
 
         AddPush(builder, dataFolder);

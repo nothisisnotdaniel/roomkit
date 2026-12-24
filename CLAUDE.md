@@ -22,11 +22,13 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `.gitattributes` (LF everywhere), `.gitignore` (`bin/`, `obj/`).
   - `src/RoomKit/`: the library (`RoomKitApp`, `RoomKitOptions`, `FactoryModule`, `IJobFormat` and the endpoints
     and services; `WeekPlanReader.cs` (public) with the internal `WeekPlans.cs` and `WeekResolver.cs`, job.py's
-    weekly plan rules), `wwwroot/` (the shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
+    weekly plan rules; `BacklogEstimate.cs` and `EstimateCache.cs`, job.py's estimate rules), `wwwroot/` (the
+    shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
     `updater.sh`/`.ps1`, packed into the package).
   - `tests/RoomKit.Tests/`: the tests, the sample apps (`SampleRoom`, `CoreRoom`) and `Shared/` (fixtures:
     `TempFactoryRoot`, `TempTokenFolder`, `PushFakes`, `PushTestData`, `RepoCopy`, `WindowsReleaseFixture` and
-    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`).
+    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`/
+    `FactoryToolsFact`). `WeekCases/` and `EstimateCases/` hold job.py's own output for the parity tests.
     `WorkflowTests` reads the two workflows as text, `ReleaseVersionScriptTests`, `DevelopVersionScriptTests` and
     `OldPrereleasesScriptTests` run the release scripts, `ReleaseStepScriptTests` runs `release.yml`'s own `run:`
     blocks (event check, version, release, both prunes) with a fake `git` and `gh`, `PushLoginCheckScriptTests` runs

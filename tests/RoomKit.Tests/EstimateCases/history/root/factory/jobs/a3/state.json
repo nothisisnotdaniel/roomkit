@@ -1,0 +1,24 @@
+{
+ "id": "a3",
+ "project": "Alpha",
+ "stories": [
+  "Alpha/backlog/001-a.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "started": "2026-03-01T10:00:00Z",
+ "ended": "2026-03-01T10:33:00Z",
+ "waited": 1.5,
+ "tokens": {
+  "builder": {
+   "input": 7,
+   "output": 1
+  },
+  "reviewer": {
+   "input": 3,
+   "cacheRead": 4,
+   "output": 0
+  }
+ }
+}

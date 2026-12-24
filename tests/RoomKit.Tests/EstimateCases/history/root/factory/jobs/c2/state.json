@@ -1,0 +1,13 @@
+{
+ "id": "c2",
+ "project": "Beta",
+ "stories": [
+  "backlog/003-z.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "started": "2026-03-01T10:00:00Z",
+ "ended": "2026-03-01T10:08:00Z",
+ "waited": 0
+}

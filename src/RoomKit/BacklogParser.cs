@@ -31,6 +31,11 @@ public sealed record BacklogEntry(
 
     public int Line { get; init; }
 
+    /// <summary>The item's runtime and token estimate (<see cref="BacklogEstimate"/>), filled in by the backlogs
+    /// endpoint for numbered open and approval items when <see cref="FactoryModule.EstimateStateFile"/> is set;
+    /// <c>null</c> otherwise and when no past job exists. Derived, so it is left out of equality.</summary>
+    public BacklogEstimate? Estimate { get; init; }
+
     [JsonIgnore]
     public bool IsDone => Mark == "x";
 

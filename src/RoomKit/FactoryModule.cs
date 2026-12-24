@@ -35,6 +35,16 @@ public sealed class FactoryModule
     /// <summary>How the factory keeps its jobs.</summary>
     public IJobFormat Jobs { get; }
 
+    /// <summary>The file name of a job's state in each job folder of <see cref="IJobFormat.JobsFolderPath"/> (the
+    /// factory's job state file), which turns on the backlog estimates (<see cref="BacklogEntry.Estimate"/>,
+    /// docs/roomkit.md <c>## Estimates</c>); <c>null</c> (the default) leaves them off. Not one plain file name:
+    /// <see cref="ArgumentException"/>.</summary>
+    public string? EstimateStateFile
+    {
+        get;
+        init => field = value is null ? null : WeekJobFiles.CheckName(value, nameof(EstimateStateFile));
+    }
+
     /// <summary>The factory root, or <c>null</c> after writing <see cref="FactoryRootLocator.NotFoundText"/> when there
     /// is none.</summary>
     internal static string? FindRoot(IConfiguration configuration, TextWriter error)
@@ -48,15 +58,18 @@ public sealed class FactoryModule
         return root;
     }
 
-    /// <summary>The module's services: the root, the factory backlog, the write lock, the backlog worktrees next to
+    /// <summary>The module's services: the root, the <see cref="EstimateCache"/>, the factory backlog, the write lock, the backlog worktrees next to
     /// the token file, the job.py runner and the doctor's git (each registered first, so one the app's hook registers
     /// wins), the <see cref="DoctorRunner"/>, the <see cref="GithubBacklogWatcher"/> and its public
     /// <see cref="GithubBacklogReader"/>, the job and backlog push source and the <see cref="ClaimWatcher"/> (which
     /// carries the GitHub watcher, so <see cref="ChangeFingerprint.Build"/> sees it).</summary>
-    internal static void AddServices(RoomServices services, string root, string dataFolder)
+    internal static void AddServices(RoomServices services, FactoryModule module, string root, string dataFolder)
     {
         FactoryRoot factoryRoot = new(root);
         services.Services.AddSingleton(factoryRoot);
+        services.Services.AddSingleton(new EstimateCache(
+            root, module.Jobs.JobsFolderPath, module.EstimateStateFile,
+            services.Configuration[EstimateReader.RecordsConfigKey], services.Configuration[FactoryBacklog.ConfigKey]));
         services.Services.AddSingleton(new FactoryBacklog(root, services.Configuration[FactoryBacklog.ConfigKey]));
         services.Services.AddSingleton(new BacklogWriteLock());
         services.Services.AddSingleton(new BacklogWorktree(dataFolder, UnixOwner.CurrentUser()));

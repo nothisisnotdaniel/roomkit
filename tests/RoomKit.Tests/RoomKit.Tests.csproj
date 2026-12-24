@@ -37,6 +37,14 @@
     <None Include="WeekCases/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The estimate parity cases (EstimateCases/README.md), read by EstimateParityTests from the output folder, the
+       same way. -->
+  <ItemGroup>
+    <Content Remove="EstimateCases/**" />
+    <None Remove="EstimateCases/**" />
+    <None Include="EstimateCases/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\RoomKit\RoomKit.csproj" />
   </ItemGroup>

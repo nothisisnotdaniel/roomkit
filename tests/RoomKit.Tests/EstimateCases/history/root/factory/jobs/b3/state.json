@@ -1,0 +1,23 @@
+{
+ "id": "b3",
+ "project": "Beta",
+ "stories": [
+  "backlog/002-y.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "started": "2026-03-01T10:00:00Z",
+ "ended": "2026-03-01T10:11:00Z",
+ "tokens": {
+  "x": 5,
+  "y": {
+   "input": "7",
+   "output": true,
+   "cacheRead": -3
+  },
+  "z": {
+   "input": 2.0
+  }
+ }
+}

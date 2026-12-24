@@ -45,6 +45,8 @@ The public types are few. Most of the code is `internal`. The public ones are:
 - Safe file access: `SafeFileReader`, `SafeFileWriter`, `NoFollowStat`, `PathStat` and `PathKind`.
 - Weekly plans (#21): `WeekPlanReader`, `WeekJobFiles` and `WeekAnswer`, and the answer's records `WeekResponse`,
   `WeekEntry`, `WeekPlan`, `WeekDates`, `WeekGoal`, `WeekTask`, `WeekItem` and `WeekRelease` (see Weekly plans).
+- Backlog estimates (#899): `BacklogEstimate`, `EstimateSpread` and `TokenSpread`, the value of
+  `BacklogEntry.Estimate` (see Estimates).
 - GitHub backlogs, read-only (#28): `GithubBacklogReader` (from the services), `GithubBacklogs`, `GithubBacklog`
   and `GithubReadState`; and the job.py runner seam `IJobPyRunner` with its `JobPyResult`, which an app or its
   tests may register (see GitHub backlogs under Factory module).
@@ -320,6 +322,43 @@ job.py: a `projects.json` row with `"backlog": "github"` counts as no backlog, j
 read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is never followed, and a
 project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its plan refs and release
 lines are `missing`.
+
+## Estimates
+
+With `FactoryModule.EstimateStateFile` set (the file name of a job's state in each job folder of
+`IJobFormat.JobsFolderPath`, one plain name, else `ArgumentException`; `null`, the default, leaves estimates off),
+`GET /api/backlogs` gives every numbered open (`[ ]`) and approval (`[?]`) entry an `estimate`, worked out in
+process with the rules of the factory's `job.py estimate`: it starts no process and writes no file. User, done and
+unnumbered entries, every entry while the setting is off, and an item without any past job (job.py's group
+`none`) have `estimate` `null`. `BacklogEstimate` serialized with `JsonSerializerDefaults.Web` has job.py's keys:
+`{group, matched, jobs, waitsIncluded, runtime{p25, median, p75}, tokens{p25, median, p75, jobs}}`.
+
+- Past jobs: every job folder (no dot name, a plain folder) of `<root>/<JobsFolderPath>`, then of the records
+  clone's `<folder>/jobs` (the clone is `FACTORY_RECORDS_DIR`, else `<root>-factory-records`; `<folder>` comes from
+  `<root>/factory/records.json`, at most 4 KiB, with a good `remote` and a `folder` name), an id once with the
+  root's first. A job counts when its state (strict UTF-8 JSON without BOM, at most 1 MiB) is an object with
+  `stage` `done`, `decision` `APPROVE`, `path` not `spike` and `started` and `ended` stamps (strptime's
+  `%Y-%m-%dT%H:%M:%SZ`) in order. Its runtime is the seconds between them less an integer `waited` of 0 or more
+  (else it counts in `waitsIncluded`), at least 0; its tokens the sum of the positive integer `input`, `cacheRead`
+  and `output` over the agents of a non-empty `tokens` object.
+- Category: the `Category:` line before the first `## ` line of the job's first story and of the item's story, the
+  value as written (stripped, not checked against the nine names): `<root>/<project>/backlog/<name>`, the
+  factory's from its develop worktree when there, or for a GitHub backlog the watcher's story of the item whose
+  `backlog/<nnn>-<slug>.md` it is.
+- Groups: `project+category` and `category` (when the item has a category), then `all`; the first with 5 jobs
+  wins, else `all` when it has a job. `runtime` and `tokens` are the 25th, 50th and 75th percentiles, linear
+  between closest ranks and rounded half up; `tokens` is `null` when no job of the group has tokens.
+- The estimates are kept between requests and built again only when the stat (no link followed) of a job folder,
+  a state file, `records.json`, a project folder's `CLAUDE.md`, `backlog.md` or `backlog/*.md`, or a GitHub
+  backlog's state or stories changes.
+- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked jobs folder, job
+  folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of
+  the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16
+  code unit, and a token sum must fit in 64 bits.
+
+The test data in `tests/RoomKit.Tests/EstimateCases/` is job.py's own output (`EstimateParityTests`);
+`EstimateLiveTests` runs the factory's current `job.py estimate` on the same cases when a factory root is on the
+machine (`ROOMKIT_FACTORY_ROOT`, else a parent folder of the repo with `factory/tools/job.py`).
 
 ## Web assets and tabs
 
