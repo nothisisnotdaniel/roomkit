@@ -353,11 +353,16 @@ internal sealed class LogCapture : ILoggerProvider
 {
     private readonly ConcurrentQueue<string> lines = new();
 
+    private readonly ConcurrentQueue<LogEntry> entries = new();
+
     public IReadOnlyList<string> Lines => lines.ToArray();
+
+    /// <summary>One record per log call: its level, its category and the formatter output alone.</summary>
+    public IReadOnlyList<LogEntry> Entries => entries.ToArray();
 
     public ILogger CreateLogger(string categoryName)
     {
-        return new Logger(this);
+        return new Logger(this, categoryName);
     }
 
     public ILogger<T> For<T>()
@@ -373,9 +378,12 @@ internal sealed class LogCapture : ILoggerProvider
     {
         private readonly LogCapture capture;
 
-        public Logger(LogCapture capture)
+        private readonly string category;
+
+        public Logger(LogCapture capture, string category)
         {
             this.capture = capture;
+            this.category = category;
         }
 
         public IDisposable? BeginScope<TState>(TState state)
@@ -393,7 +401,9 @@ internal sealed class LogCapture : ILoggerProvider
             LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            string line = formatter(state, exception);
+            string message = formatter(state, exception);
+            capture.entries.Enqueue(new LogEntry(logLevel, category, message));
+            string line = message;
             if (state is IEnumerable<KeyValuePair<string, object?>> values)
             {
                 line += " | " + string.Join(" ", values.Select(value => value.Key + "=" + value.Value));
@@ -408,6 +418,9 @@ internal sealed class LogCapture : ILoggerProvider
         }
     }
 }
+
+/// <summary>One log call captured by <see cref="LogCapture"/>.</summary>
+internal sealed record LogEntry(LogLevel Level, string Category, string Message);
 
 /// <summary>How a <see cref="FakePushBadge"/> hangs before it answers.</summary>
 internal enum BadgeHang
