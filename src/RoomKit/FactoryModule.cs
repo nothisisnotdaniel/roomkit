@@ -10,7 +10,9 @@ namespace RoomKit;
 /// (<c>POST</c>), story, search, inbox, tasks, history and doctor endpoints, serves <c>edit.js</c>, <c>counts.js</c>,
 /// <c>search.js</c>, <c>capture.js</c>, <c>history.js</c>, <c>doctor.js</c> and <c>live.js</c>, and adds the job and
 /// backlog push source, the <see cref="ClaimWatcher"/> (other machines' item claims) and the GitHub backlog watcher
-/// (the backlogs of <c>projects.json</c> rows with <c>"backlog": "github"</c>, read through <c>job.py</c>). It needs
+/// (the backlogs of <c>projects.json</c> rows with <c>"backlog": "github"</c>, read through <c>job.py</c>). When the app
+/// sets no <see cref="IPushBadgeSource"/> of its own, every push carries the number of jobs blocked on the user as its
+/// <c>badge</c> (stages in <see cref="IJobFormat.BlockedStages"/>, at most 999). It needs
 /// <see cref="RoomKitOptions.CaptureNote"/>. Without it none of these exist.</summary>
 public sealed class FactoryModule
 {
@@ -73,6 +75,20 @@ public sealed class FactoryModule
             Github = provider.GetRequiredService<GithubBacklogWatcher>(),
         });
         services.Services.AddHostedService(provider => provider.GetRequiredService<ClaimWatcher>());
+    }
+
+    /// <summary>Sets the module's default push badge, the blocked-job count of <paramref name="jobs"/> under
+    /// <paramref name="root"/>, only when no <see cref="IPushBadgeSource"/> is registered yet. It runs after the app's
+    /// service hook, so an app's own <see cref="RoomServices.SetPushBadge(IPushBadgeSource)"/> wins and never
+    /// throws.</summary>
+    internal static void AddPushBadge(RoomServices services, IJobFormat jobs, string root)
+    {
+        if (services.Services.Any(service => service.ServiceType == typeof(IPushBadgeSource)))
+        {
+            return;
+        }
+
+        services.SetPushBadge(new FactoryPushBadge(jobs, root));
     }
 
     /// <summary>Maps the module's endpoints.</summary>
