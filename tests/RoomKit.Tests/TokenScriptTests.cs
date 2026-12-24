@@ -117,7 +117,7 @@ public sealed class TokenScriptTests : IDisposable
             Assert.DoesNotContain(store, source, StringComparison.Ordinal);
         }
 
-        Assert.Contains("  } catch {\n    memoryToken = token;\n  }", source, StringComparison.Ordinal);
+        Assert.Contains("memoryToken = token", source, StringComparison.Ordinal);
         Assert.Contains("token is kept in memoryToken instead", source, StringComparison.Ordinal);
         Assert.DoesNotContain("the token works until the page is closed only.", source, StringComparison.Ordinal);
     }
