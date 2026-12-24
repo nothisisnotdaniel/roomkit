@@ -275,12 +275,15 @@ return answer.Response is null
 - `ListWeeks(today)`: one `WeekEntry` per plan in name order, `Current` on the last plan whose dates hold `today`
   and on no other; `null` when the plans folder can't be listed.
 - `ResolveJson(week)`: the plan as `job.py week --json --week <week>` prints it, or `null` on any failure.
-- `Answer(week, today)` never throws. `null` week: `200` with the current week's plan, or `Week` and `Plan` `null`
-  when none is current. A listed week: `200` with its plan. A malformed week: `400` `InvalidBody`
-  (`{"error":"invalid"}`) before anything is read. A well-formed week that is not listed: `404` `NoPlanBody`
-  (`{"error":"no_plan"}`). A missing plans folder, a doubled week, a plan that breaks the rules, an unreadable
-  backlog or any other failure: `502` `FailedBody` (`{"error":"week_failed"}`). No error body holds a path,
-  exception text or git output.
+- `Answer(week, today, cancellationToken)` (the token is optional, default none) throws only
+  `OperationCanceledException`, and only when its token is cancelled; otherwise it never throws. The token is checked
+  right before each file read, folder listing and git run, so once it is cancelled the read already running finishes
+  and the next one throws; a cancellation is never a `502`. `null` week: `200` with the current week's plan, or
+  `Week` and `Plan` `null` when none is current. A listed week: `200` with its plan. A malformed week: `400`
+  `InvalidBody` (`{"error":"invalid"}`) before anything is read, whatever the token. A well-formed week that is not
+  listed: `404` `NoPlanBody` (`{"error":"no_plan"}`). A missing plans folder, a doubled week, a plan that breaks the
+  rules, an unreadable backlog or any other failure: `502` `FailedBody` (`{"error":"week_failed"}`). No error body
+  holds a path, exception text or git output.
 - `IsWeek(value)`: `YYYYWW` with a week `01`–`53`. `TryReadQuery(query, out week)`: no query (week `null`) or
   exactly one `week` parameter with one well-formed value; anything else is `false` (answer `400`).
 - `WeekResponse` serialized with `JsonSerializerDefaults.Web` (what `Results.Json` uses) is

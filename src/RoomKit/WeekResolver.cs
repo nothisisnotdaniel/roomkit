@@ -51,6 +51,8 @@ internal sealed partial class WeekResolver
 
     private readonly WeekJobFiles jobFiles;
 
+    private readonly WeekReads reads;
+
     private readonly Dictionary<string, List<(string Mark, string Text)>?> backlogs = new(StringComparer.Ordinal);
 
     private JsonObject? projects;
@@ -63,10 +65,18 @@ internal sealed partial class WeekResolver
     /// value of <c>FACTORY_DEVELOP_DIR</c> (empty or <c>null</c>: the default), <paramref name="jobFiles"/> where
     /// the job states are.</summary>
     public WeekResolver(string root, string? developDir, WeekJobFiles jobFiles)
+        : this(root, developDir, jobFiles, WeekReads.None)
+    {
+    }
+
+    /// <summary>A resolver whose every file read, folder listing and git run is preceded by
+    /// <paramref name="reads"/>' check, which throws once its token is cancelled (#23).</summary>
+    public WeekResolver(string root, string? developDir, WeekJobFiles jobFiles, WeekReads reads)
     {
         this.root = root;
         this.developDir = DevelopDir(root, developDir);
         this.jobFiles = jobFiles;
+        this.reads = reads;
     }
 
     /// job.py: develop_dir — the config value, else <c>&lt;parent&gt;/&lt;root name&gt;-factory-develop</c>.
@@ -163,6 +173,7 @@ internal sealed partial class WeekResolver
             return output;
         }
 
+        reads.Before(repo);
         string? tagOutput = await Git(repo, ["tag", "--list", "v*", "--sort=-version:refname"]);
         if (tagOutput is null)
         {
@@ -178,6 +189,7 @@ internal sealed partial class WeekResolver
 
         output["lastTag"] = lastTag;
         string span = lastTag is null ? "refs/heads/" + Base : "refs/tags/" + lastTag + "..refs/heads/" + Base;
+        reads.Before(repo);
         string? count = (await Git(repo, ["rev-list", "--count", "--merges", "--first-parent", span]))?.Trim();
         if (count is null || count.Length == 0 || !count.All(char.IsAsciiDigit) || !int.TryParse(count, out int merges))
         {
@@ -373,6 +385,7 @@ internal sealed partial class WeekResolver
     private List<JsonObject> JobStates()
     {
         string folder = JobsFolder();
+        reads.Before(folder);
         List<string> names;
         try
         {
@@ -408,6 +421,7 @@ internal sealed partial class WeekResolver
     /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed.
     private JsonObject? ReadJobState(string folder)
     {
+        reads.Before(Path.Combine(folder, jobFiles.StateFile));
         byte[]? data = SafeFileReader.ReadBytesAt(folder, jobFiles.StateFile, StateFileMax);
         if (data is null || data.Length == 0)
         {
@@ -449,6 +463,7 @@ internal sealed partial class WeekResolver
             string file = Path.Combine(folder, BacklogFileName);
             if (LExists(file))
             {
+                reads.Before(file);
                 listed = project == "factory"
                     ? Items(file)
                     : Items(SafeFileReader.ReadBytesAt(folder, BacklogFileName, BacklogFileMax));
@@ -517,7 +532,7 @@ internal sealed partial class WeekResolver
             string file = Path.Combine(root, "factory", "projects.json");
             if (LExists(file))
             {
-                string? text = WeekPlans.SmallFile(file, ProjectsFileMax);
+                string? text = WeekPlans.SmallFile(file, ProjectsFileMax, reads);
                 projects = (text is null ? null : WeekPlans.ParseJson(text)) as JsonObject
                     ?? throw new InvalidDataException("projects.json");
             }
@@ -535,6 +550,7 @@ internal sealed partial class WeekResolver
             return "factory";
         }
 
+        reads.Before(root);
         try
         {
             return Directory.EnumerateFileSystemEntries(root).Select(entry => Path.GetFileName(entry))
