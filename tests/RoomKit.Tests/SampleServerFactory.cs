@@ -89,6 +89,15 @@ internal sealed class SampleServerFactory : IAsyncDisposable
         return client;
     }
 
+    /// <summary>Stops the started app, bounded by <see cref="FakeUpdateHandler.WaitLimit"/>: each hosted service's
+    /// stop runs, so the <c>ClaimWatcher</c>'s first scan (real git in a root or project that has a <c>.git</c>)
+    /// has ended and no process keeps the temp root open when the test deletes it (Windows refuses that).</summary>
+    public async Task Stop()
+    {
+        using CancellationTokenSource limit = new(FakeUpdateHandler.WaitLimit);
+        await app.StopAsync(limit.Token);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await app.DisposeAsync();
