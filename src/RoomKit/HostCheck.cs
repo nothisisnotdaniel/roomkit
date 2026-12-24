@@ -22,6 +22,13 @@ internal static partial class HostCheck
     /// <summary>The fixed body of a refused request.</summary>
     public const string RefusedBody = "{\"error\":\"bad_host\"}";
 
+    /// <summary>The fixed warning logged (category <c>RoomKit.HostCheck</c>, level Warning) the first time a built
+    /// app refuses a request while no <c>TailnetHost</c> is set. It has no arguments: the Host is never logged.</summary>
+    public const string NotConfiguredWarning = "A request was refused and no tailnet name is set. To reach this server over Tailscale, run it with --TailnetHost <mac>.<tailnet>.ts.net or install it with 'launch-agent.sh install --tailnet-host <mac>.<tailnet>.ts.net'.";
+
+    /// <summary>The logger category of <see cref="NotConfiguredWarning"/>.</summary>
+    public const string LogCategory = "RoomKit.HostCheck";
+
     /// <summary>The fixed text written when <c>TailnetHost</c> is not a valid name (the value is never echoed).</summary>
     public const string InvalidTailnetText = "TailnetHost must be a name like mac.tailnet.ts.net.";
 
