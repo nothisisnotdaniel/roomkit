@@ -397,10 +397,12 @@ The Windows updater reads up to ten pages of 100 releases, with a 1 MiB limit pe
 RoomKit has its own SemVer version, independent of the apps that use it. It lives in its own repository,
 `nothisisnotdaniel/roomkit`. A release is a pull request from `develop` into `main` titled `release vX.Y.Z`: once it
 is merged, the release workflow (`.github/workflows/release.yml`) runs the tests on macOS and Windows, packs
-`RoomKit.X.Y.Z.nupkg` with `dotnet pack src/RoomKit -c Release -p:Version=X.Y.Z`, writes `SHA256SUMS`, attests
-the package's build provenance, creates the GitHub release `vX.Y.Z` with the package and `SHA256SUMS`, and pushes
-the package to GitHub Packages. A title with `-develop` is refused. A SemVer prerelease title such as
-`release v1.3.0-rc.1` is a GitHub prerelease and is pushed to GitHub Packages like a release.
+`RoomKit.X.Y.Z.nupkg` with `dotnet pack src/RoomKit -c Release -p:Version=X.Y.Z`, writes `SHA256SUMS`, attests the
+package's build provenance, creates the GitHub release `vX.Y.Z` with the package and `SHA256SUMS`, and pushes the
+package to GitHub Packages. A title with `-develop` is refused. A SemVer prerelease title such as
+`release v1.3.0-rc.1` is a GitHub prerelease and is pushed to GitHub Packages like a release. Before the GitHub
+release, the workflow creates its tag on the tested commit itself and makes the release only on that tag; when the
+tag is already on another commit (pushed while the tests ran), it stops and publishes nothing.
 
 Every push to `develop` that passes the same tests makes a prerelease `vX.Y.Z-develop.N` on the pushed commit: X.Y.Z
 is one patch above the highest release tag and N is the workflow's run number. A push that changes only `backlog.md`
