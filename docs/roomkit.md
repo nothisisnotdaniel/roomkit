@@ -112,19 +112,22 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
 - The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
-- GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has
-  `"backlog": "github"` (exactly) reads its backlog through `<FactoryRoot>/factory/tools/job.py backlog show
-  --project P --stories`, run with an argument list (no shell) in the factory root by the interpreter in config
-  key `FACTORY_PYTHON` (default `python3`, `python` on Windows). The `factory` row counts the same way: then the
-  factory's own backlog is read through `backlog show --project factory --stories` in each round (it is no
+- GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has `"backlog":
+  "github"` (exactly) reads its backlog through `<FactoryRoot>/factory/tools/job.py backlog show --project=P
+  --stories`, run with an argument list (no shell) in the factory root by the interpreter in config key
+  `FACTORY_PYTHON` (default `python3`, `python` on Windows). The `factory` row counts the same way: then the
+  factory's own backlog is read through `backlog show --project=factory --stories` in each round (it is no
   `ProjectFinder` folder), its `/api/backlogs` entry (still the last one), `/api/story?project=factory` and
   `/api/backlog/change` with `project: "factory"` use that memory and job.py like a GitHub project's, and the
   develop worktree, the root checkout and the `backlog` branch are left alone, also while a factory job runs.
   `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, `/api/changes` and the push source still list only the
   projects. A missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file
   backlogs (and the factory's own without a github row) keep the file paths; job.py is never run for them. job.py
-  runs with RoomKit's whole environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that
-  environment are trusted operator input, like the factory root itself.
+  runs with RoomKit's whole environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment
+  are trusted operator input, like the factory root itself. Every job.py call passes the project as one
+  `--project=P` argument. A project folder whose name starts with `-` is never a GitHub project, even with a github
+  row: it is read as a file backlog, its name never reaches job.py (where it could read as an option), and the
+  watcher logs one warning per process that names no folder.
   - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
     timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
     memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
@@ -149,10 +152,10 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     dropped, GitHub tokens and URL credentials masked as `***`, at most 300 characters) or a fixed text. Before the first read it is `reason: "loading"`. Tasks,
     inbox, search and the counts list such a project as unreadable. `/api/changes` changes for the project
     exactly when its version, failure state or error does.
-  - Writes: `top` runs `backlog move --project P N --top`; `place` before item M `--before M`; after item M
+  - Writes: `top` runs `backlog move --project=P N --top`; `place` before item M `--before M`; after item M
     `--before <next item row>` or `--bottom`; after the stop line `--before <first item after it>` or
-    `--bottom`; before the stop line that move, then `backlog stop --project P --after N`. `stop_add` on N runs
-    `backlog stop --after N`, `stop_move` `--before N` or `--after N`, `stop_remove` `unstop --project P`. The
+    `--bottom`; before the stop line that move, then `backlog stop --project=P --after N`. `stop_add` on N runs
+    `backlog stop --after N`, `stop_move` `--before N` or `--after N`, `stop_remove` `unstop --project=P`. The
     numbers come from the watcher's backlog, and the request's `version` must match it (else `409 changed`,
     nothing run). The write lock covers the check and the calls; the re-read after a successful call runs at
     once outside the 30 s schedule, and re-reads asked for while a read runs wait for it and share one read.
@@ -160,15 +163,15 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     the version before the first write; job.py's own check (exit 6 or 11, `409 changed`) guards that case.
   - Item writes (`GithubChange.Plan`; N is the number at the request's `line`, every argument from the watcher's
     backlog or the checked request, request text only after `--` or as `--opt=value`): `approve` on a `[?]` row runs
-    `backlog approve --project P N`, `done` on a `[h]` row `backlog done --project P N`, `drop` on a `[ ]` or `[?]`
-    row `backlog drop --project P N` (any other mark, the stop line or no row `400 invalid`); a `drop` that another
+    `backlog approve --project=P N`, `done` on a `[h]` row `backlog done --project=P N`, `drop` on a `[ ]` or `[?]`
+    row `backlog drop --project=P N` (any other mark, the stop line or no row `400 invalid`); a `drop` that another
     item not `[x]` waits for (`#N` or `P#N` in its `After`, project ignoring case) is `409 waited_on` with `waiting`
-    in Project order. `title` runs `backlog title --project P N -- <title>`. `story`, `note` and `category` need an
+    in Project order. `title` runs `backlog title --project=P N -- <title>`. `story`, `note` and `category` need an
     item not `[x]` with a story text in memory (else `400 invalid`) and the request's `storyVersion` equal to that
-    text's (else `409 changed`): `story` runs `backlog story --project P --expect-story=<storyVersion> N` with the
-    markdown on stdin, `note` `backlog note --project P N -- <note>`, `category` `category --project P N <name>`
-    (the item's current category is `400 invalid`). `capture` runs `backlog capture --project P --title=<title>
-    --text=<text> --note=<CaptureNote>`. `add` with a category runs `add --project P [--top] -- <json>`
+    text's (else `409 changed`): `story` runs `backlog story --project=P --expect-story=<storyVersion> N` with the
+    markdown on stdin, `note` `backlog note --project=P N -- <note>`, `category` `category --project=P N <name>`
+    (the item's current category is `400 invalid`). `capture` runs `backlog capture --project=P --title=<title>
+    --text=<text> --note=<CaptureNote>`. `add` with a category runs `add --project=P [--top] -- <json>`
     (`GithubChange.AddJson`: one object with `title`, `category`, `what`, `why` and `story` when given); without one
     it is `409 refused` with a message to choose a category. None of them reads or writes the project's `backlog.md`
     or `backlog/`.

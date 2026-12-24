@@ -282,7 +282,7 @@ internal sealed class ProcessJobPyRunner : IJobPyRunner
 
 /// <summary>Which projects keep their backlog on GitHub: the rows of <c>factory/projects.json</c> whose
 /// <c>backlog</c> is exactly <c>"github"</c>, the <c>factory</c> row too (the factory's own backlog then is a GitHub
-/// backlog, read through <c>backlog show --project factory</c>). A missing, unreadable, over-large or invalid file
+/// backlog, read through <c>backlog show --project=factory</c>). A missing, unreadable, over-large or invalid file
 /// counts every project, and the factory, as a file backlog.</summary>
 internal static class GithubBacklogRows
 {

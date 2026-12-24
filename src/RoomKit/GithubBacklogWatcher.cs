@@ -153,7 +153,7 @@ public sealed class GithubBacklogs
 /// is also a <see cref="ProjectFinder"/> folder, and the factory's own backlog when its <c>factory</c> row says
 /// github) in memory, so requests never run job.py. <see cref="StartAsync"/>
 /// starts a first round without waiting for it; then a timer on the <see cref="TimeProvider"/> starts one every
-/// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project P --stories</c> once
+/// <see cref="Interval"/> (job.py's cache age). A round runs <c>job.py backlog show --project=P --stories</c> once
 /// for each project, one at a time, and skips a project whose read is still running; a round asked for while one
 /// runs is skipped. <see cref="Reread"/> (after a successful write) reads one project at once, outside the schedule:
 /// while a read of it runs, the ask waits for that read and then runs once, and asks that wait together share that
@@ -170,7 +170,15 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     /// <summary>Most UTF-16 characters of an item's story kept from the JSON.</summary>
     public const int MaxStoryLength = 65537;
 
+    /// <summary>The fixed warning, logged once per process, when a GitHub row names a folder that starts with
+    /// <c>-</c>. It names no folder.</summary>
+    internal const string DashWarning =
+        "A GitHub backlog row names a project folder that starts with '-'; it is read as a file backlog";
+
     private static readonly HashSet<string> Marks = new(StringComparer.Ordinal) { " ", "?", "h", "x" };
+
+    /// <summary>Lets <see cref="DashWarning"/> be logged only once in the process.</summary>
+    internal static readonly OnceGate DashGate = new();
 
     private readonly FactoryRoot root;
 
@@ -209,12 +217,47 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     public GithubBacklogs Snapshot()
     {
         Dictionary<string, GithubBacklog> states = new(StringComparer.Ordinal);
-        foreach (string name in GithubBacklogRows.Read(root.Path))
+        foreach (string name in Rows())
         {
             states[name] = State(name);
         }
 
         return new GithubBacklogs(states);
+    }
+
+    /// <summary>The GitHub rows of <c>projects.json</c> without any name that starts with <c>-</c> (see
+    /// <see cref="GithubRows"/>), with the process-wide <see cref="DashGate"/>.</summary>
+    private List<string> Rows()
+    {
+        return GithubRows(root.Path, DashGate, logger);
+    }
+
+    /// <summary>The GitHub rows of <c>projects.json</c> under <paramref name="rootPath"/> without any name that
+    /// starts with <c>-</c>: such a folder stays a file backlog and its name never reaches job.py, where it could
+    /// read as an option. The first drop that gets through <paramref name="gate"/> logs
+    /// <see cref="DashWarning"/>.</summary>
+    internal static List<string> GithubRows(string rootPath, OnceGate gate, ILogger logger)
+    {
+        List<string> names = [];
+        bool dropped = false;
+        foreach (string name in GithubBacklogRows.Read(rootPath))
+        {
+            if (name.StartsWith('-'))
+            {
+                dropped = true;
+            }
+            else
+            {
+                names.Add(name);
+            }
+        }
+
+        if (dropped && gate.TryEnter())
+        {
+            logger.LogWarning(DashWarning);
+        }
+
+        return names;
     }
 
     /// <summary>The project's last read, or <see cref="GithubBacklog.Loading"/> before one finished.</summary>
@@ -295,7 +338,7 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
             {
                 HashSet<string> folders = new(
                     ProjectFinder.Find(root.Path).Select(project => project.Name), StringComparer.Ordinal);
-                names = [.. GithubBacklogRows.Read(root.Path)
+                names = [.. Rows()
                     .Where(name => folders.Contains(name) || string.Equals(name, FactoryBacklog.Name, StringComparison.Ordinal))
                     .Order(StringComparer.Ordinal)];
             }
@@ -393,7 +436,7 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
     private async Task<GithubBacklog> ReadOnce(string project)
     {
         JobPyResult result = await JobPy.Run(
-            runner, time, ["backlog", "show", "--project", project, "--stories"], JobPy.ShowTimeout, stopping.Token);
+            runner, time, ["backlog", "show", "--project=" + project, "--stories"], JobPy.ShowTimeout, stopping.Token);
         string error = JobPy.LastLine(result.Stderr);
         if (result.TimedOut)
         {
@@ -643,5 +686,18 @@ internal sealed class GithubBacklogWatcher : IHostedService, IDisposable
             get => Volatile.Read(ref state);
             set => Volatile.Write(ref state, value);
         }
+    }
+}
+
+/// <summary>A gate that lets exactly one caller through: <see cref="TryEnter"/> is true the first time and false
+/// after, also across threads.</summary>
+internal sealed class OnceGate
+{
+    private int entered;
+
+    /// <summary>True for the first call only.</summary>
+    public bool TryEnter()
+    {
+        return Interlocked.Exchange(ref entered, 1) == 0;
     }
 }

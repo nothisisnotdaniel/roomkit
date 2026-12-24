@@ -75,7 +75,7 @@ public sealed class GithubBacklogTests : IDisposable
         Assert.Contains("Fifth", await client.GetStringAsync("/api/tasks"), StringComparison.Ordinal);
         Assert.Contains("First", await client.GetStringAsync("/api/inbox"), StringComparison.Ordinal);
         Assert.Contains("Third", await client.GetStringAsync("/api/search?q=Third"), StringComparison.Ordinal);
-        Assert.Equal(["backlog show --project Gamma --stories"], factory.JobPy.Lines);
+        Assert.Equal(["backlog show --project=Gamma --stories"], factory.JobPy.Lines);
     }
 
     [Fact]
@@ -213,7 +213,7 @@ public sealed class GithubBacklogTests : IDisposable
         using HttpResponseMessage written = await Change(client, version, "top", 1);
         Assert.Equal(HttpStatusCode.OK, written.StatusCode);
         Assert.Equal(3, factory.JobPy.Shows);
-        Assert.Equal(["backlog move --project Gamma 11 --top"], factory.JobPy.Writes);
+        Assert.Equal(["backlog move --project=Gamma 11 --top"], factory.JobPy.Writes);
     }
 
     [Fact]
@@ -283,17 +283,17 @@ public sealed class GithubBacklogTests : IDisposable
     }
 
     [Theory]
-    [InlineData("top", 1, null, null, "backlog move --project Gamma 11 --top")]
-    [InlineData("place", 4, 0, "before", "backlog move --project Gamma 13 --before 10")]
-    [InlineData("place", 0, 1, "after", "backlog move --project Gamma 10 --before 12")]
-    [InlineData("place", 0, 5, "after", "backlog move --project Gamma 10 --bottom")]
-    [InlineData("place", 0, 2, "after", "backlog move --project Gamma 10 --before 12")]
-    [InlineData("place", 5, 2, "after", "backlog move --project Gamma 14 --before 12")]
+    [InlineData("top", 1, null, null, "backlog move --project=Gamma 11 --top")]
+    [InlineData("place", 4, 0, "before", "backlog move --project=Gamma 13 --before 10")]
+    [InlineData("place", 0, 1, "after", "backlog move --project=Gamma 10 --before 12")]
+    [InlineData("place", 0, 5, "after", "backlog move --project=Gamma 10 --bottom")]
+    [InlineData("place", 0, 2, "after", "backlog move --project=Gamma 10 --before 12")]
+    [InlineData("place", 5, 2, "after", "backlog move --project=Gamma 14 --before 12")]
     [InlineData("place", 4, 2, "before",
-        "backlog move --project Gamma 13 --before 12|backlog stop --project Gamma --after 13")]
-    [InlineData("stop_move", 2, 4, "before", "backlog stop --project Gamma --before 13")]
-    [InlineData("stop_move", 2, 0, "after", "backlog stop --project Gamma --after 10")]
-    [InlineData("stop_remove", 2, null, null, "unstop --project Gamma")]
+        "backlog move --project=Gamma 13 --before 12|backlog stop --project=Gamma --after 13")]
+    [InlineData("stop_move", 2, 4, "before", "backlog stop --project=Gamma --before 13")]
+    [InlineData("stop_move", 2, 0, "after", "backlog stop --project=Gamma --after 10")]
+    [InlineData("stop_remove", 2, null, null, "unstop --project=Gamma")]
     public async Task Write_RunsTheJobPyCallsFromTheSnapshot(
         string action, int line, int? target, string? where, string expected)
     {
@@ -329,7 +329,7 @@ public sealed class GithubBacklogTests : IDisposable
         using HttpResponseMessage response = await Change(client, version, "stop_add", 0);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(["backlog stop --project Gamma --after 10"], factory.JobPy.Writes);
+        Assert.Equal(["backlog stop --project=Gamma --after 10"], factory.JobPy.Writes);
     }
 
     [Theory]
@@ -430,7 +430,7 @@ public sealed class GithubBacklogTests : IDisposable
         using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("error: stop broke", json.RootElement.GetProperty("message").GetString());
         Assert.Equal(
-            ["backlog move --project Gamma 13 --before 12", "backlog stop --project Gamma --after 13"],
+            ["backlog move --project=Gamma 13 --before 12", "backlog stop --project=Gamma --after 13"],
             factory.JobPy.Writes);
         Assert.Equal(2, factory.JobPy.Shows);
         Assert.Equal(Version(Items, "3"), (await Entry(client, Project)).GetProperty("version").GetString());
@@ -450,7 +450,7 @@ public sealed class GithubBacklogTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("refused", await ErrorOf(response));
-        Assert.Equal(["backlog move --project Gamma 13 --before 12"], factory.JobPy.Writes);
+        Assert.Equal(["backlog move --project=Gamma 13 --before 12"], factory.JobPy.Writes);
         Assert.Equal(1, factory.JobPy.Shows);
     }
 
@@ -473,33 +473,33 @@ public sealed class GithubBacklogTests : IDisposable
     /// input.</summary>
     public static TheoryData<string, string, string, string?> EditActions => new()
     {
-        { "approve", "\"line\":1", "backlog|approve|--project|Gamma|11", null },
-        { "done", "\"line\":2", "backlog|done|--project|Gamma|12", null },
-        { "drop", "\"line\":5", "backlog|drop|--project|Gamma|15", null },
-        { "drop", "\"line\":4", "backlog|drop|--project|Gamma|14", null },
-        { "title", "\"line\":0,\"title\":\" -x New title \"", "backlog|title|--project|Gamma|10|--|-x New title", null },
-        { "title", "\"line\":2,\"title\":\"--help\"", "backlog|title|--project|Gamma|12|--|--help", null },
+        { "approve", "\"line\":1", "backlog|approve|--project=Gamma|11", null },
+        { "done", "\"line\":2", "backlog|done|--project=Gamma|12", null },
+        { "drop", "\"line\":5", "backlog|drop|--project=Gamma|15", null },
+        { "drop", "\"line\":4", "backlog|drop|--project=Gamma|14", null },
+        { "title", "\"line\":0,\"title\":\" -x New title \"", "backlog|title|--project=Gamma|10|--|-x New title", null },
+        { "title", "\"line\":2,\"title\":\"--help\"", "backlog|title|--project=Gamma|12|--|--help", null },
         {
             "story", "\"line\":0,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\\n--- text\\n\"",
-            "backlog|story|--project|Gamma|--expect-story={sv}|10", "# New\n\n--- text\n"
+            "backlog|story|--project=Gamma|--expect-story={sv}|10", "# New\n\n--- text\n"
         },
         {
             "note", "\"line\":0,\"storyVersion\":\"{sv}\",\"note\":\"--force  this\\nnote\"",
-            "backlog|note|--project|Gamma|10|--|--force this note", null
+            "backlog|note|--project=Gamma|10|--|--force this note", null
         },
-        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\"", "category|--project|Gamma|10|ux", null },
+        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\"", "category|--project=Gamma|10|ux", null },
         {
             "capture", "\"text\":\"-rf an idea\"",
-            "backlog|capture|--project|Gamma|--title=-rf an idea|--text=-rf an idea|--note={note}", null
+            "backlog|capture|--project=Gamma|--title=-rf an idea|--text=-rf an idea|--note={note}", null
         },
         {
             "add", "\"where\":\"top\",\"title\":\"-New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"ui\"",
-            "add|--project|Gamma|--top|--|{\"title\":\"-New\",\"category\":\"ui\",\"what\":\"w\",\"why\":\"y\"}", null
+            "add|--project=Gamma|--top|--|{\"title\":\"-New\",\"category\":\"ui\",\"what\":\"w\",\"why\":\"y\"}", null
         },
         {
             "add", "\"where\":\"bottom\",\"title\":\"New\",\"what\":\"w\\n\\\"q\\\"\",\"why\":\"y\",\"story\":\"s\","
                 + "\"category\":\"docs\"",
-            "add|--project|Gamma|--|{\"title\":\"New\",\"category\":\"docs\",\"what\":\"w\\n\\\"q\\\"\","
+            "add|--project=Gamma|--|{\"title\":\"New\",\"category\":\"docs\",\"what\":\"w\\n\\\"q\\\"\","
                 + "\"why\":\"y\",\"story\":\"s\"}", null
         },
     };
@@ -880,8 +880,8 @@ public sealed class GithubBacklogTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, written.StatusCode);
         Assert.Equal(
-            ["backlog show --project Gamma --stories", "backlog show --project Gamma --stories",
-                "backlog move --project Gamma 11 --top", "backlog show --project Gamma --stories"],
+            ["backlog show --project=Gamma --stories", "backlog show --project=Gamma --stories",
+                "backlog move --project=Gamma 11 --top", "backlog show --project=Gamma --stories"],
             factory.JobPy.Lines);
     }
 
@@ -1069,7 +1069,7 @@ public sealed class GithubBacklogTests : IDisposable
         JsonElement[] zebra = await Search(client, "/api/search?q=zebra&project=Gamma");
         Assert.DoesNotContain(zebra, item => item.GetProperty("number").GetInt32() == 21);
         Assert.DoesNotContain(zebra, item => item.GetProperty("title").GetString()!.StartsWith("Local", StringComparison.Ordinal));
-        Assert.Equal(["backlog show --project Gamma --stories"], factory.JobPy.Lines);
+        Assert.Equal(["backlog show --project=Gamma --stories"], factory.JobPy.Lines);
     }
 
     [Fact]
@@ -1280,7 +1280,7 @@ public sealed class GithubBacklogTests : IDisposable
         }
 
         Assert.Equal(2, factory.JobPy.Shows);
-        Assert.Equal(["backlog show --project Gamma --stories", "backlog show --project Gamma --stories"], factory.JobPy.Lines);
+        Assert.Equal(["backlog show --project=Gamma --stories", "backlog show --project=Gamma --stories"], factory.JobPy.Lines);
     }
 
     [Fact]
@@ -1292,7 +1292,7 @@ public sealed class GithubBacklogTests : IDisposable
         await Started(factory);
         FakeJobPy.WaitUntil(() => own.Shows == 1, "the app runner's show");
 
-        Assert.Equal(["backlog show --project Gamma --stories"], own.Lines);
+        Assert.Equal(["backlog show --project=Gamma --stories"], own.Lines);
         Assert.Empty(factory.JobPy.Calls);
         Assert.Same(own, factory.Services.GetRequiredService<IJobPyRunner>());
         Assert.True(factory.Services.GetRequiredService<GithubBacklogReader>().State(Project).IsReady);
@@ -1347,6 +1347,77 @@ public sealed class GithubBacklogTests : IDisposable
     {
         return Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes("{\"items\":[" + items + "],\"stop\":" + stop + "}")));
+    }
+
+    [Fact]
+    public async Task DashFolder_IsAFileBacklogAndItsNameNeverReachesJobPy()
+    {
+        root.AddProject("-x", "- [ ] [#7](backlog/007-dash.md) Dash one\n");
+        root.WriteProjectsJson("{\"-x\":{\"backlog\":\"github\"},\"Gamma\":{\"backlog\":\"github\"}}");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(Items, "2"));
+        HttpClient client = await Started(factory);
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+
+        Assert.Equal(["backlog show --project=Gamma --stories"], factory.JobPy.Lines);
+        Assert.False(watcher.Snapshot().IsGithub("-x"));
+        Assert.True(watcher.Snapshot().IsGithub(Project));
+        JsonElement dash = await Entry(client, "-x");
+        Assert.True(dash.GetProperty("readable").GetBoolean());
+        Assert.Equal(["0:7:Dash one"], Rows(dash, "open"));
+
+        // The round dropped the row, so the process-wide gate is already entered.
+        Assert.False(GithubBacklogWatcher.DashGate.TryEnter());
+
+        await Tick(factory);
+        await Tick(factory);
+        string[] routes = ["/api/backlogs", "/api/tasks", "/api/inbox", "/api/search?q=Dash", "/api/doctor"];
+        foreach (string route in routes)
+        {
+            await client.GetStringAsync(route);
+        }
+
+        Assert.Equal(3, factory.JobPy.Shows);
+        Assert.All(factory.JobPy.Lines, line => Assert.DoesNotContain("-x", line, StringComparison.Ordinal));
+        IReadOnlyList<string> logs = factory.Logs.Lines;
+        Assert.True(
+            logs.Count(line => line.Contains(GithubBacklogWatcher.DashWarning, StringComparison.Ordinal)) <= 1);
+        Assert.DoesNotContain(logs, line => line.Contains("-x", StringComparison.Ordinal));
+        Assert.DoesNotContain("-x", GithubBacklogWatcher.DashWarning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OnceGate_LetsOnlyTheFirstCallThrough()
+    {
+        OnceGate gate = new();
+
+        Assert.True(gate.TryEnter());
+        Assert.False(gate.TryEnter());
+        Assert.False(gate.TryEnter());
+    }
+
+    [Fact]
+    public void DashWarning_IsLoggedOnceForAFreshGateAndNamesNoFolder()
+    {
+        using TempFactoryRoot own = new();
+        own.AddProject("-x", "- [ ] Dash\n");
+        own.AddProject("-y", "- [ ] Dash\n");
+        own.AddProject(Project, "- [ ] Local\n");
+        own.WriteProjectsJson(
+            "{\"-x\":{\"backlog\":\"github\"},\"-y\":{\"backlog\":\"github\"},\"Gamma\":{\"backlog\":\"github\"}}");
+        LogCapture logs = new();
+        OnceGate gate = new();
+
+        for (int round = 0; round < 3; round++)
+        {
+            Assert.Equal(
+                [Project], GithubBacklogWatcher.GithubRows(own.Path, gate, logs.For<GithubBacklogWatcher>()));
+        }
+
+        Assert.Equal([GithubBacklogWatcher.DashWarning], logs.Lines.Select(line => line.Split(" | ")[0]));
+        Assert.DoesNotContain(
+            logs.Lines,
+            line => line.Contains("-x", StringComparison.Ordinal) || line.Contains("-y", StringComparison.Ordinal));
     }
 
     internal static Func<IReadOnlyList<string>, CancellationToken, Task<JobPyResult>> Show(string stdout)

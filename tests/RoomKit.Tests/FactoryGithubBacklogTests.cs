@@ -8,7 +8,7 @@ namespace RoomKit.Tests;
 
 /// <summary>The factory's own backlog when the <c>factory</c> row of <c>projects.json</c> says
 /// <c>"backlog": "github"</c>: the <see cref="GithubBacklogWatcher"/> reads it with
-/// <c>job.py backlog show --project factory --stories</c>, and <c>/api/backlogs</c>, <c>/api/story</c> and
+/// <c>job.py backlog show --project=factory --stories</c>, and <c>/api/backlogs</c>, <c>/api/story</c> and
 /// <c>/api/backlog/change</c> use that memory and job.py instead of the develop worktree. Without that row everything
 /// stays on the develop worktree's files. Every test has its own temp root (and, where it needs one, a git repo with a
 /// develop worktree inside it), the sample app with <see cref="FakeJobPy"/> and <see cref="FakeTime"/>; nothing runs
@@ -20,9 +20,9 @@ public sealed class FactoryGithubBacklogTests : IDisposable
     private const string FactoryRows =
         "{\"Gamma\":{\"backlog\":\"github\"},\"factory\":{\"backlog\":\"github\"},\"Alpha\":{}}";
 
-    private const string FactoryShow = "backlog show --project factory --stories";
+    private const string FactoryShow = "backlog show --project=factory --stories";
 
-    private const string GammaShow = "backlog show --project Gamma --stories";
+    private const string GammaShow = "backlog show --project=Gamma --stories";
 
     private const string FiveStory = "# Five\n\nThe five story.\n";
 
@@ -159,22 +159,22 @@ public sealed class FactoryGithubBacklogTests : IDisposable
     /// (<c>|</c> between the arguments, <c>{sv}</c> is #5's story version) and its standard input.</summary>
     public static TheoryData<string, string, string, string?> FactoryEdits => new()
     {
-        { "approve", "\"line\":1", "backlog|approve|--project|factory|6", null },
-        { "top", "\"line\":4", "backlog|move|--project|factory|8|--top", null },
-        { "drop", "\"line\":4", "backlog|drop|--project|factory|8", null },
-        { "title", "\"line\":0,\"title\":\"New title\"", "backlog|title|--project|factory|5|--|New title", null },
+        { "approve", "\"line\":1", "backlog|approve|--project=factory|6", null },
+        { "top", "\"line\":4", "backlog|move|--project=factory|8|--top", null },
+        { "drop", "\"line\":4", "backlog|drop|--project=factory|8", null },
+        { "title", "\"line\":0,\"title\":\"New title\"", "backlog|title|--project=factory|5|--|New title", null },
         {
             "story", "\"line\":0,\"storyVersion\":\"{sv}\",\"markdown\":\"# New\\n\"",
-            "backlog|story|--project|factory|--expect-story={sv}|5", "# New\n"
+            "backlog|story|--project=factory|--expect-story={sv}|5", "# New\n"
         },
         {
             "note", "\"line\":0,\"storyVersion\":\"{sv}\",\"note\":\"a note\"",
-            "backlog|note|--project|factory|5|--|a note", null
+            "backlog|note|--project=factory|5|--|a note", null
         },
-        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\"", "category|--project|factory|5|ux", null },
+        { "category", "\"line\":0,\"storyVersion\":\"{sv}\",\"category\":\"ux\"", "category|--project=factory|5|ux", null },
         {
             "add", "\"where\":\"top\",\"title\":\"New\",\"what\":\"w\",\"why\":\"y\",\"category\":\"ui\"",
-            "add|--project|factory|--top|--|{\"title\":\"New\",\"category\":\"ui\",\"what\":\"w\",\"why\":\"y\"}", null
+            "add|--project=factory|--top|--|{\"title\":\"New\",\"category\":\"ui\",\"what\":\"w\",\"why\":\"y\"}", null
         },
     };
 
@@ -245,7 +245,7 @@ public sealed class FactoryGithubBacklogTests : IDisposable
         using HttpResponseMessage response = await Edit(client, version, "top", "\"line\":4");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(["backlog move --project factory 8 --top"], factory.JobPy.Writes);
+        Assert.Equal(["backlog move --project=factory 8 --top"], factory.JobPy.Writes);
         Assert.Equal(before, GitState(develop));
     }
 
@@ -424,7 +424,7 @@ public sealed class FactoryGithubBacklogTests : IDisposable
 
     private static bool IsFactoryShow(IReadOnlyList<string> arguments)
     {
-        return FakeJobPy.IsShow(arguments) && arguments.Contains(Factory);
+        return FakeJobPy.IsShow(arguments) && arguments.Contains("--project=" + Factory);
     }
 
     /// <summary>Answers the factory's show with <paramref name="items"/>, Gamma's with one item, every write with
