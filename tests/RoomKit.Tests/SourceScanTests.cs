@@ -77,6 +77,26 @@ public sealed class SourceScanTests
         }
     }
 
+    [Fact]
+    public void GithubBacklogCalls_PassTheProjectAsOneArgument()
+    {
+        foreach (string name in new[] { "BacklogChangeEndpoint.cs", "GithubBacklogWatcher.cs" })
+        {
+            string source = Read(name);
+
+            Assert.False(source.Contains("\"--project\"", StringComparison.Ordinal),
+                $"{name} must not pass \"--project\" as its own argument.");
+            AssertHas(source, name, "\"--project=\" + project");
+            foreach (string forbidden in new[] { "UseShellExecute", "\"/bin/sh\"", "string.Join(\" \"" })
+            {
+                Assert.False(source.Contains(forbidden, StringComparison.Ordinal), $"{name} must not contain {forbidden}.");
+            }
+        }
+
+        AssertHas(Read("GithubBacklogWatcher.cs"), "GithubBacklogWatcher.cs",
+            "[\"backlog\", \"show\", \"--project=\" + project, \"--stories\"]");
+    }
+
     private static string Read(string name)
     {
         string path = Path.Combine(RepoCopy.RepoFolder(), "src", "RoomKit", name);

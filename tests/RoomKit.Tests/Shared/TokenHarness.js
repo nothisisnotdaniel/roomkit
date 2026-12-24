@@ -1,10 +1,9 @@
 "use strict";
 
-// Runs the TokenScriptTests checks: loads the real token.js into a node:vm context with a stub document, a stub
-// localStorage and a scripted fetch, calls authFetch against a 421 bad_host answer (three times), another 421 body,
-// a 200 and a 401, each on a fresh context, and prints what each left behind as one JSON line: the host-refused
-// element's text, hidden state, class, role and place, how many there are, the token view state, the stored token
-// and each call's answer status or rejection message.
+// Runs the TokenScriptTests checks: loads the real token.js into a fresh node:vm context per scenario with stub
+// globals (TokenKey, a document of fake elements, a localStorage stub, a faked fetch and recording stubs for every
+// other place a token could go), stores, reads and forgets tokens, calls authFetch, and prints what each step saw as
+// one JSON line.
 // Usage: node TokenHarness.js <scenario.json>, where the file holds { "wwwroot": "<folder>" }. No timer and no
 // network: fetch answers from a script, and every wait is on the promise authFetch returned.
 
@@ -14,153 +13,250 @@ const vm = require("node:vm");
 
 const scenario = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const source = fs.readFileSync(path.join(scenario.wwwroot, "token.js"), "utf8");
+const tokenKey = "roomkit-test-token";
+const tokens = ["t0", "t1", "t2", "t3", "first", "second"];
 
-function fakeElement(tag, id) {
+function fakeElement(id) {
   const item = {
-    tag: tag,
-    id: id || "",
+    id: id,
     hidden: false,
-    className: "",
-    textContent: "",
     value: "",
-    attributes: {},
+    textContent: "",
     listeners: {},
-    classList: { remove() {}, add() {} },
-    setAttribute(name, value) {
-      item.attributes[name] = String(value);
-    },
-    getAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(item.attributes, name) ? item.attributes[name] : null;
-    },
     addEventListener(name, listener) {
       (item.listeners[name] = item.listeners[name] || []).push(listener);
     },
     focus() {},
   };
+  item.classList = { remove() {}, add() {}, toggle() {}, contains() { return false; } };
   return item;
 }
 
-// A fresh document: body holds the top bar, the data view, the token view and the tab bar, as a host's index.html.
-function fakeDocument() {
-  const top = fakeElement("header", "top");
-  const data = fakeElement("main", "jobs");
-  const token = fakeElement("main", "token");
-  token.hidden = true;
-  const refused = fakeElement("p", "token-refused");
-  refused.hidden = true;
-  const input = fakeElement("input", "token-input");
-  const form = fakeElement("form", "token-form");
-  const tabs = fakeElement("nav", "");
-  tabs.className = "tab-bar";
-  const body = fakeElement("body", "");
-  body.children = [top, data, token, tabs];
-  Object.defineProperty(body, "firstChild", { get: () => body.children[0] || null });
-  body.insertBefore = (child, before) => {
-    const at = before === null ? body.children.length : body.children.indexOf(before);
-    body.children.splice(at < 0 ? body.children.length : at, 0, child);
-    return child;
+// A localStorage stub: mode "throwing" (every method throws), "setOnlyThrows" (setItem throws, getItem answers
+// null), "firstSetThrows" (the first setItem throws, then it works) or "working" (an in-memory store).
+function storage(mode, calls) {
+  const items = new Map();
+  let sets = 0;
+  const fail = () => {
+    throw new Error("SecurityError: storage is off");
   };
-  const extra = [refused, input, form];
-  const all = () => [...body.children, ...extra];
   return {
-    body: body,
-    getElementById: (id) => all().find((item) => item.id === id) || null,
-    querySelector: (selector) => (selector === ".tab-bar" ? tabs : null),
-    querySelectorAll: (selector) => (selector === "main" ? [data, token] : []),
-    createElement: (tag) => fakeElement(tag, ""),
-  };
-}
-
-function fakeStorage(initial) {
-  const values = { ...initial };
-  return {
-    values: values,
-    getItem: (key) => (Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null),
-    setItem: (key, value) => {
-      values[key] = String(value);
+    items: items,
+    getItem(key) {
+      calls.push({ method: "getItem", key: key });
+      if (mode === "throwing") {
+        fail();
+      }
+      return items.has(key) ? items.get(key) : null;
     },
-    removeItem: (key) => {
-      delete values[key];
+    setItem(key, value) {
+      calls.push({ method: "setItem", key: key, value: String(value) });
+      sets += 1;
+      if (mode === "throwing" || mode === "setOnlyThrows" || (mode === "firstSetThrows" && sets === 1)) {
+        fail();
+      }
+      items.set(key, String(value));
+    },
+    removeItem(key) {
+      calls.push({ method: "removeItem", key: key });
+      if (mode === "throwing") {
+        fail();
+      }
+      items.delete(key);
     },
   };
 }
 
-// A fresh token.js with a stored token whose fetch answers every call with status and body.
-function load(status, body) {
-  const document = fakeDocument();
-  const storage = fakeStorage({ "harness-token": "secret-token" });
+// Records a write to any other store or global a token could reach.
+function recorder(name, writes) {
+  return new Proxy(
+    {},
+    {
+      get(target, property) {
+        if (typeof property === "symbol") {
+          return undefined;
+        }
+        return (...args) => {
+          writes.push({ to: name + "." + String(property), args: args.map(String) });
+          return null;
+        };
+      },
+      set(target, property, value) {
+        writes.push({ to: name + "." + String(property), args: [String(value)] });
+        return true;
+      },
+    },
+  );
+}
+
+function load(mode) {
+  const calls = [];
+  const writes = [];
   const requests = [];
+  const answers = [];
+  const elements = {};
+  for (const id of ["token", "token-refused", "token-form", "token-input", "top"]) {
+    elements[id] = fakeElement(id);
+  }
+  elements.token.hidden = true;
+  elements["token-refused"].hidden = true;
+  const tabBar = fakeElement("tab-bar");
+  const document = {
+    getElementById(id) {
+      return elements[id] || null;
+    },
+    querySelector(selector) {
+      return selector === ".tab-bar" ? tabBar : null;
+    },
+    querySelectorAll(selector) {
+      return selector === "main" ? [elements.token] : [];
+    },
+    body: fakeElement("body"),
+  };
+  Object.defineProperty(document, "cookie", {
+    get() {
+      return "";
+    },
+    set(value) {
+      writes.push({ to: "document.cookie", args: [String(value)] });
+    },
+  });
+  const localStorage = storage(mode, calls);
   const sandbox = {
-    console: console,
-    Promise: Promise,
-    Headers: Headers,
-    Error: Error,
-    TokenKey: "harness-token",
+    TokenKey: tokenKey,
     document: document,
-    localStorage: storage,
-    fetch: async (url, options) => {
-      requests.push({ url: url, authorization: options.headers.get("Authorization") });
-      return new Response(body, { status: status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    localStorage: localStorage,
+    sessionStorage: recorder("sessionStorage", writes),
+    indexedDB: recorder("indexedDB", writes),
+    location: recorder("location", writes),
+    history: recorder("history", writes),
+    Headers: Headers,
+    fetch(url, options) {
+      requests.push({ url: String(url), authorization: options.headers.get("Authorization") });
+      return Promise.resolve(answers.shift());
     },
   };
-  sandbox.window = sandbox;
   const context = vm.createContext(sandbox);
+  const before = new Set(Object.getOwnPropertyNames(context));
   vm.runInContext(source, context, { filename: "token.js" });
-  return { sandbox: sandbox, context: context, document: document, storage: storage, requests: requests };
+  const run = (code) => vm.runInContext(code, context);
+  return { context, before, run, calls, writes, requests, answers, elements, localStorage };
 }
 
-async function call(page) {
-  try {
-    const response = await page.sandbox.authFetch("/api/version");
-    return { status: response.status, body: await response.text() };
-  } catch (error) {
-    return { rejected: error instanceof Error ? error.message : String(error) };
+// AC-8: every new global is a function token.js declares, no global holds a token, and nothing but localStorage's
+// token key was written.
+function leaks(page) {
+  const found = [];
+  const newGlobals = [];
+  for (const name of Object.getOwnPropertyNames(page.context)) {
+    if (page.before.has(name)) {
+      continue;
+    }
+    const value = page.context[name];
+    newGlobals.push({ name: name, type: typeof value });
+    let text = "";
+    if (typeof value === "string") {
+      text = value;
+    } else if (value !== null && typeof value === "object") {
+      try {
+        text = JSON.stringify(value) || "";
+      } catch {
+        text = "";
+      }
+    }
+    if (tokens.some((token) => text.includes(token))) {
+      found.push(name);
+    }
   }
+  const otherStorage = page.calls.filter((call) => call.key !== tokenKey);
+  const urls = page.requests.filter((request) => tokens.some((token) => request.url.includes(token)));
+  return { newGlobals: newGlobals, globalsWithToken: found, writes: page.writes, otherKeys: otherStorage, urls: urls };
 }
 
-function state(page) {
-  const notes = page.document.body.children.filter((item) => item.id === "host-refused");
-  const note = notes[0] || null;
-  return {
-    count: notes.length,
-    first: page.document.body.firstChild === note && note !== null,
-    tag: note ? note.tag : null,
-    text: note ? note.textContent : null,
-    hidden: note ? note.hidden : null,
-    className: note ? note.className : null,
-    role: note ? note.getAttribute("role") : null,
-    tokenViewHidden: page.document.getElementById("token").hidden,
-    tokenRefusedHidden: page.document.getElementById("token-refused").hidden,
-    stored: page.storage.getItem("harness-token"),
-    requests: page.requests.length,
-  };
-}
-
-async function main() {
+(async () => {
   const result = {};
 
-  const refused = load(421, '{"error":"bad_host"}');
-  const calls = [await call(refused)];
-  // The owner closed the note: the next refusal shows it again, in the same element.
-  refused.document.getElementById("host-refused").hidden = true;
-  calls.push(await call(refused));
-  calls.push(await call(refused));
-  result.badHost = { calls: calls, ...state(refused), badHostText: vm.runInContext("TokenTexts.badHost", refused.context) };
+  const throwing = load("throwing");
+  throwing.run('storeToken("t0")');
+  const readStored = throwing.run("readToken()");
+  const hasStored = throwing.run("hasToken()");
+  throwing.run("forgetToken()");
+  result.throwing = {
+    read: readStored,
+    has: hasStored,
+    afterForget: throwing.run("readToken()"),
+    checks: leaks(throwing),
+  };
 
-  for (const [name, status, body] of [
-    ["otherMisdirected", 421, '{"error":"other"}'],
-    ["notJson", 421, "misdirected"],
-    ["ok", 200, '{"version":"1.0.0"}'],
-    ["unauthorized", 401, '{"error":"unauthorized"}'],
-  ]) {
-    const page = load(status, body);
-    result[name] = { calls: [await call(page)], ...state(page) };
+  const setOnly = load("setOnlyThrows");
+  setOnly.run('storeToken("t1")');
+  const setOnlyRead = setOnly.run("readToken()");
+  const setOnlyHas = setOnly.run("hasToken()");
+  setOnly.run("forgetToken()");
+  result.setOnlyThrows = {
+    read: setOnlyRead,
+    has: setOnlyHas,
+    afterForget: setOnly.run("readToken()"),
+    checks: leaks(setOnly),
+  };
+
+  const working = load("working");
+  working.run('storeToken("t2")');
+  const stored = working.localStorage.items.has(tokenKey) ? working.localStorage.items.get(tokenKey) : null;
+  const workingRead = working.run("readToken()");
+  working.run("forgetToken()");
+  result.working = {
+    stored: stored,
+    read: workingRead,
+    keyAfterForget: working.localStorage.items.has(tokenKey),
+    afterForget: working.run("readToken()"),
+    checks: leaks(working),
+  };
+
+  const firstSet = load("firstSetThrows");
+  firstSet.run('storeToken("first")');
+  const firstRead = firstSet.run("readToken()");
+  firstSet.run('storeToken("second")');
+  const secondRead = firstSet.run("readToken()");
+  firstSet.localStorage.items.delete(tokenKey);
+  result.firstSetThrows = {
+    firstRead: firstRead,
+    secondRead: secondRead,
+    afterStorageCleared: firstSet.run("readToken()"),
+    checks: leaks(firstSet),
+  };
+
+  const page = load("throwing");
+  page.run('storeToken("t3")');
+  page.answers.push({ status: 200 });
+  let okStatus = 0;
+  let okError = "";
+  try {
+    okStatus = (await page.run('authFetch("/api/projects")')).status;
+  } catch (error) {
+    okError = error.message;
   }
+  const shownAfterOk = !page.elements.token.hidden;
+  page.answers.push({ status: 401 });
+  let refusedError = "";
+  try {
+    await page.run('authFetch("/api/projects")');
+  } catch (error) {
+    refusedError = error.message;
+  }
+  result.authFetch = {
+    status: okStatus,
+    okError: okError,
+    requests: page.requests,
+    shownAfterOk: shownAfterOk,
+    refusedError: refusedError,
+    shownAfterRefused: !page.elements.token.hidden,
+    readAfterRefused: page.run("readToken()"),
+    checks: leaks(page),
+  };
 
   process.stdout.write(JSON.stringify(result) + "\n");
-}
-
-main().catch((error) => {
+})().catch((error) => {
   process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");
-  process.exitCode = 1;
+  process.exit(1);
 });

@@ -39,8 +39,10 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     fake Badging API to check the push `badge` field and `setRoomKitBadge`. `EditRowScriptTests` runs
     `Shared/EditRowHarness.js` the same way: it loads the real `edit.js` to check `editRow`'s buttons, confirm
     texts, requests and edit notice. `TokenScriptTests` runs `Shared/TokenHarness.js` the same way: it loads the
-    real `token.js` with a stub document, localStorage and a scripted fetch to check `authFetch` on a `421
-    bad_host`. `HostCheckTests` checks the once-per-app warning of a refused request without a tailnet name.
+    real `token.js` with a localStorage stub and a faked `fetch` to check the in-memory token fallback.
+    `HostRefusedScriptTests` runs `Shared/HostRefusedHarness.js` the same way: it loads the real `token.js` with a
+    stub document, localStorage and a scripted fetch to check `authFetch` on a `421 bad_host`. `HostCheckTests`
+    checks the once-per-app warning of a refused request without a tailnet name.
     `CiChangesScriptTests` copies the three `.github/scripts` Python files into a temp folder and runs
     `test_ci_changes.py` with `python3 -m unittest`.
   - `docs/roomkit.md`: the library's docs (the package readme).
