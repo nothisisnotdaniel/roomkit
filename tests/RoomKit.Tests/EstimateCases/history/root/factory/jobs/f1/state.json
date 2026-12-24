@@ -1,0 +1,20 @@
+{
+ "id": "f1",
+ "project": "factory",
+ "stories": [
+  "backlog/001-f.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "started": "2026-03-01T10:00:00Z",
+ "ended": "2026-03-01T10:15:00Z",
+ "waited": 60,
+ "tokens": {
+  "builder": {
+   "input": 1000,
+   "cacheRead": 0,
+   "output": 0
+  }
+ }
+}

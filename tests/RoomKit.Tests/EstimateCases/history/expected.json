@@ -1,0 +1,235 @@
+[
+ {
+  "project": "factory",
+  "item": 1,
+  "title": "F one",
+  "category": "tooling",
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Alpha",
+  "item": 1,
+  "title": "A one",
+  "category": "feature",
+  "estimate": {
+   "group": "project+category",
+   "matched": [
+    "project",
+    "category"
+   ],
+   "jobs": 5,
+   "waitsIncluded": 3,
+   "runtime": {
+    "p25": 1201,
+    "median": 1980,
+    "p75": 3000
+   },
+   "tokens": {
+    "p25": 11,
+    "median": 15,
+    "p75": 31,
+    "jobs": 5
+   }
+  }
+ },
+ {
+  "project": "Alpha",
+  "item": 2,
+  "title": "B two",
+  "category": "Feature",
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Alpha",
+  "item": 3,
+  "title": "C three",
+  "category": null,
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Alpha",
+  "item": 4,
+  "title": "D four",
+  "category": null,
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Alpha",
+  "item": 5,
+  "title": "E outside backlog",
+  "category": null,
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Beta",
+  "item": 1,
+  "title": "X one",
+  "category": "feature",
+  "estimate": {
+   "group": "category",
+   "matched": [
+    "category"
+   ],
+   "jobs": 7,
+   "waitsIncluded": 5,
+   "runtime": {
+    "p25": 1591,
+    "median": 2400,
+    "p75": 2700
+   },
+   "tokens": {
+    "p25": 12,
+    "median": 23,
+    "p75": 120,
+    "jobs": 6
+   }
+  }
+ },
+ {
+  "project": "Beta",
+  "item": 2,
+  "title": "Y two",
+  "category": "bug",
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ },
+ {
+  "project": "Beta",
+  "item": 3,
+  "title": "Z three",
+  "category": "chore",
+  "estimate": {
+   "group": "project+category",
+   "matched": [
+    "project",
+    "category"
+   ],
+   "jobs": 5,
+   "waitsIncluded": 0,
+   "runtime": {
+    "p25": 420,
+    "median": 480,
+    "p75": 720
+   },
+   "tokens": null
+  }
+ },
+ {
+  "project": "Beta",
+  "item": 4,
+  "title": "missing story",
+  "category": null,
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 15,
+   "waitsIncluded": 7,
+   "runtime": {
+    "p25": 540,
+    "median": 840,
+    "p75": 2190
+   },
+   "tokens": {
+    "p25": 9,
+    "median": 23,
+    "p75": 195,
+    "jobs": 8
+   }
+  }
+ }
+]
