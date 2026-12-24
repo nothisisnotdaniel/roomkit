@@ -6,7 +6,9 @@
 // the history (history.js), the health view (doctor.js), the project status lines (status.js) and the release blocks
 // (releases.js) while shown. A failed check shows one fixed connection notice. Loaded after releases.js and before
 // app.js; the functions of the other scripts are only called at run time. Fingerprints are compared, never shown;
-// only fixed texts are rendered, with textContent.
+// only fixed texts are rendered, with textContent. After every successful check the host hooks run (counts.js):
+// "liveChecked" while the board views are shown, then "backlogChecked" on every view, with the projects whose backlog
+// changed.
 
 const LiveTexts = {
   lost: "Connection lost. Reconnecting…",
@@ -124,6 +126,24 @@ function statusInputsChanged(previous, next) {
     }
   }
   return false;
+}
+
+// The names of the projects whose backlog fingerprint differs between the two answers, or that are in only one of
+// them (the rule noteChanges uses), each once and sorted; [] for the first check (no previous answer).
+function changedBacklogs(previous, next) {
+  if (previous === null) {
+    return [];
+  }
+  const names = new Set([...next.projects.keys(), ...previous.projects.keys()]);
+  const changed = [];
+  for (const name of names) {
+    const before = previous.projects.get(name);
+    const after = next.projects.get(name);
+    if (!before || !after || before.backlog !== after.backlog) {
+      changed.push(name);
+    }
+  }
+  return changed.sort();
 }
 
 // Marks what changed since the last check. The first check is the baseline; after a lost connection everything
@@ -376,6 +396,14 @@ async function checkChanges() {
         firstCheck: previous === null,
       });
     }
+    // The "backlogChecked" host hooks run on every view, after the "liveChecked" ones and before the views refresh.
+    // After a lost connection the answer is compared with the last good one.
+    const changedProjects = changedBacklogs(previous, next);
+    await runRoomKitHooks("backlogChecked", {
+      backlogChanged: changedProjects.length > 0,
+      changedProjects: changedProjects,
+      firstCheck: previous === null,
+    });
     await refreshShownViews();
   } finally {
     livePending = false;
