@@ -313,6 +313,7 @@ The app's `wwwroot` holds `index.html` (its tabs), `manifest.webmanifest`, its i
 declare:
 
 - `TokenKey`: the localStorage key of the token. Changing it signs out every device.
+  When localStorage is not usable (private mode), the token is kept in memory for the open page only.
 - `CaptureProjectKey` and `HistoryProjectKey`: needed only with the factory module, the localStorage keys of the
   Capture and History views.
 - `PushAppTexts` with `homeScreen` and `denied`: merged into the push texts.
