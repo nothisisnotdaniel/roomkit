@@ -1,7 +1,8 @@
 "use strict";
 
-// The access token: kept in localStorage on this device, sent only as an Authorization: Bearer header on API
-// calls (never in a URL). Without a token, or when the server refuses it, the token view replaces the data views.
+// The access token: kept in localStorage on this device, or, when localStorage is not usable (private mode), in
+// memoryToken for the open page only. It is sent only as an Authorization: Bearer header on API calls (never in a
+// URL). Without a token, or when the server refuses it, the token view replaces the data views.
 
 
 const TokenTexts = {
@@ -10,27 +11,40 @@ const TokenTexts = {
 
 let tokenSaved = null;
 
+// The token of the open page when localStorage refused it; never written anywhere else.
+let memoryToken = "";
+
+// The stored token, else the one kept in memory (also when localStorage throws on read).
 function readToken() {
   try {
-    return localStorage.getItem(TokenKey) || "";
+    const stored = localStorage.getItem(TokenKey);
+    if (stored) {
+      return stored;
+    }
   } catch {
-    return "";
+    // Storage off (private mode): fall back to the token kept in memory.
   }
+  return memoryToken;
 }
 
+// Stores the token in localStorage and drops any token kept in memory. When localStorage throws (private mode), the
+// token is kept in memoryToken instead, so it works until the page is closed.
 function storeToken(token) {
   try {
     localStorage.setItem(TokenKey, token);
+    memoryToken = "";
   } catch {
-    // Storage off (private mode): the token works until the page is closed only.
+    memoryToken = token;
   }
 }
 
+// Clears the token kept in memory, then removes the stored one; a localStorage that throws has nothing stored.
 function forgetToken() {
+  memoryToken = "";
   try {
     localStorage.removeItem(TokenKey);
   } catch {
-    // Nothing stored.
+    // Storage off: nothing was stored.
   }
 }
 
