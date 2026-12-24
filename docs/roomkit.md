@@ -362,9 +362,9 @@ return RoomKitApp.Run(args, MyRoomApp.Options, MyRoomApp.Map,
 ## Host hooks
 
 With the factory module, `counts.js` declares the frozen `const roomKitHooks`, so a host app runs its own code at
-two points without patching RoomKit's scripts or replacing its globals. `roomKitHooks.on(name, fn)` registers `fn`
-for one of two names; any other name, or an `fn` that is not a function, throws a `TypeError` and registers nothing.
-There is no way to remove a hook.
+three points without patching RoomKit's scripts or replacing its globals. `roomKitHooks.on(name, fn)` registers `fn`
+for one of three names; any other name, or an `fn` that is not a function, throws a `TypeError` and registers
+nothing. There is no way to remove a hook.
 
 - `jobCounts`: after `loadJobCounts` has set new Jobs tab counts, `fn(jobs)` gets the board answer's `data.jobs`
   array, the one the counts were taken from. Not called when the fetch fails, the answer has no jobs array, or the
@@ -374,6 +374,13 @@ There is no way to remove a hook.
   `fn({ jobsChanged, recovered, firstCheck })`: `jobsChanged` is true when the jobs fingerprint differs from the
   previous answer's, `recovered` when the check follows a lost connection, and `firstCheck` when there was no
   previous answer. Not called when the check fails or is skipped (hidden page, token view, a check still pending).
+- `backlogChecked`: after each successful live check on every view, after the `liveChecked` hooks and before the
+  shown views refresh, `fn({ backlogChanged, changedProjects, firstCheck })`: `changedProjects` is a new array of
+  the names of the projects whose backlog fingerprint differs from the previous answer's, or that are in only one of
+  the two answers, each once and sorted; `backlogChanged` is true when it is not empty, and `firstCheck` when there
+  was no previous answer (then `changedProjects` is `[]`). A change in only the story files, claims or jobs leaves it
+  empty. After a lost connection the answer is compared with the last good one, so a backlog change made meanwhile is
+  reported. Not called when the check fails or is skipped, as for `liveChecked`.
 
 A name's hooks run in registration order, and each is awaited, so an async hook holds back the next hook and the
 view refresh until it settles. A hook that throws or rejects is caught and written once with `console.error`; the
@@ -400,10 +407,12 @@ The Windows updater reads up to ten pages of 100 releases, with a 1 MiB limit pe
 RoomKit has its own SemVer version, independent of the apps that use it. It lives in its own repository,
 `nothisisnotdaniel/roomkit`. A release is a pull request from `develop` into `main` titled `release vX.Y.Z`: once it
 is merged, the release workflow (`.github/workflows/release.yml`) runs the tests on macOS and Windows, packs
-`RoomKit.X.Y.Z.nupkg` with `dotnet pack src/RoomKit -c Release -p:Version=X.Y.Z`, writes `SHA256SUMS`, attests
-the package's build provenance, creates the GitHub release `vX.Y.Z` with the package and `SHA256SUMS`, and pushes
-the package to GitHub Packages. A title with `-develop` is refused. A SemVer prerelease title such as
-`release v1.3.0-rc.1` is a GitHub prerelease and is pushed to GitHub Packages like a release.
+`RoomKit.X.Y.Z.nupkg` with `dotnet pack src/RoomKit -c Release -p:Version=X.Y.Z`, writes `SHA256SUMS`, attests the
+package's build provenance, creates the GitHub release `vX.Y.Z` with the package and `SHA256SUMS`, and pushes the
+package to GitHub Packages. A title with `-develop` is refused. A SemVer prerelease title such as
+`release v1.3.0-rc.1` is a GitHub prerelease and is pushed to GitHub Packages like a release. Before the GitHub
+release, the workflow creates its tag on the tested commit itself and makes the release only on that tag; when the
+tag is already on another commit (pushed while the tests ran), it stops and publishes nothing.
 
 Every push to `develop` that passes the same tests makes a prerelease `vX.Y.Z-develop.N` on the pushed commit: X.Y.Z
 is one patch above the highest release tag and N is the workflow's run number. A push that changes only `backlog.md`
