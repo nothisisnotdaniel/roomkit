@@ -102,6 +102,11 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   and the backlog write lock.
 - The endpoints `/api/backlogs`, `/api/backlog/change` (`POST`), `/api/story`, `/api/search`, `/api/inbox`,
   `/api/tasks`, `/api/history` and `/api/doctor`.
+- `/api/doctor` runs one check at a time (`DoctorRunner`): requests that come while a check runs await that same
+  check and get its report (or its failure), and the first request after it ended starts a fresh one. No finished
+  result or failure is cached, and a request that leaves does not stop the check for the others. The check's git
+  calls go through the internal `IDoctorGit` (`ProcessDoctorGit`, the fixed `ProjectGit.Run` calls); a test may
+  register its own in the service hook.
 - The `drop` action of `/api/backlog/change` (`BacklogEditor.Drop`) removes a `[?]` or `[ ]` line and its story
   file in one commit (`backlog: drop #N`). It is refused as `409 waited_on` before anything is written when
   `BacklogEditor.WaitedOn` finds another open line of the same backlog with `(after: #N)` (or
