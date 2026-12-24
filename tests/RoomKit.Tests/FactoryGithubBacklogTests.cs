@@ -368,7 +368,7 @@ public sealed class FactoryGithubBacklogTests : IDisposable
         GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
         Assert.True(watcher.State(Factory).IsReady);
 
-        foreach (string route in new[] { "/api/tasks", "/api/inbox", "/api/search?q=Factory" })
+        foreach (string route in new[] { "/api/tasks", "/api/inbox" })
         {
             string body = await client.GetStringAsync(route);
             Assert.DoesNotContain("Factory ", body, StringComparison.Ordinal);
@@ -382,11 +382,7 @@ public sealed class FactoryGithubBacklogTests : IDisposable
         Assert.Equal(await client.GetStringAsync("/api/doctor"), doctor);
         root.WriteProjectsJson(FactoryRows);
 
-        using (JsonDocument search = JsonDocument.Parse(await client.GetStringAsync("/api/search?q=Factory")))
-        {
-            Assert.Empty(search.RootElement.GetProperty("items").EnumerateArray());
-        }
-
+        // /api/search does list the factory (Search_FactoryItemsComeFromMemoryOnly).
         // The fingerprints behind /api/changes (the app maps the route).
         ClaimWatcher claims = factory.Services.GetRequiredService<ClaimWatcher>();
         Assert.Equal(
@@ -402,6 +398,101 @@ public sealed class FactoryGithubBacklogTests : IDisposable
         await GithubBacklogTests.Tick(factory);
         IReadOnlyList<PushEvent> events = await push.Collect(CancellationToken.None);
         Assert.Equal(["Gamma"], events.Select(item => item.Payload.Project));
+    }
+
+    [Fact]
+    public async Task Search_FactoryItemsComeFromMemoryOnly()
+    {
+        root.AddFactoryDevelop(RootBacklog, DevelopBacklog, "001-dev.md", DevelopStory);
+        await using SampleServerFactory factory = Server();
+        factory.JobPy.Respond = Shows(FactoryItems, "3");
+        HttpClient client = await GithubBacklogTests.Started(factory);
+        int calls = factory.JobPy.Calls.Count;
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=Factory%20five"))
+        {
+            JsonElement item = Assert.Single(SearchFactoryTests.Items(json));
+            Assert.Equal("factory#5", SearchFactoryTests.Key(item));
+            Assert.Equal("title", item.GetProperty("match").GetString());
+            Assert.True(item.GetProperty("story").GetBoolean());
+            Assert.Equal("bug", item.GetProperty("category").GetString());
+            Assert.Equal(["Alpha", "Gamma", Factory], SearchFactoryTests.Strings(json.RootElement.GetProperty("projects")));
+            Assert.Empty(json.RootElement.GetProperty("unreadable").EnumerateArray());
+        }
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=five%20story"))
+        {
+            JsonElement item = Assert.Single(SearchFactoryTests.Items(json));
+            Assert.Equal("factory#5", SearchFactoryTests.Key(item));
+            Assert.Equal("story", item.GetProperty("match").GetString());
+        }
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=factory%238"))
+        {
+            JsonElement item = Assert.Single(SearchFactoryTests.Items(json));
+            Assert.Equal("number", item.GetProperty("match").GetString());
+            Assert.False(item.GetProperty("story").GetBoolean());
+        }
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?mark=open&project=factory"))
+        {
+            Assert.Equal(["factory#5", "factory#8"], SearchFactoryTests.Items(json).Select(SearchFactoryTests.Key));
+        }
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=Factory&project=Gamma"))
+        {
+            Assert.Empty(SearchFactoryTests.Items(json));
+        }
+
+        // The develop worktree and the root checkout are never read.
+        foreach (string word in new[] { "Develop", "Root", "develop%20story" })
+        {
+            using JsonDocument json = await SearchFactoryTests.Search(client, "?q=" + word);
+            Assert.Empty(SearchFactoryTests.Items(json));
+        }
+
+        Assert.Equal(calls, factory.JobPy.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Search_FactoryIsUnreadableWhileLoadingAndAfterAFailedRead()
+    {
+        root.AddFactoryDevelop(RootBacklog, DevelopBacklog, "001-dev.md", DevelopStory);
+        await using SampleServerFactory factory = Server();
+        TaskCompletionSource<JobPyResult> first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.JobPy.Respond = (arguments, _) => IsFactoryShow(arguments)
+            ? first.Task
+            : FakeJobPy.Exit(0, GithubBacklogTests.Json(GammaItems, "null"));
+        HttpClient client = await factory.TokenClient();
+        GithubBacklogWatcher watcher = factory.Services.GetRequiredService<GithubBacklogWatcher>();
+        FakeJobPy.WaitUntil(() => factory.JobPy.Shows == 2, "the factory show");
+        Assert.False(watcher.State(Factory).IsReady);
+
+        await AssertFactoryUnreadable(client);
+
+        first.SetResult(new JobPyResult(2, "", "error: gh failed\n"));
+        await watcher.FirstRound.WaitAsync(FakeUpdateHandler.WaitLimit);
+        Assert.Equal(GithubBacklog.FailedReason, watcher.State(Factory).Reason);
+
+        await AssertFactoryUnreadable(client);
+    }
+
+    /// <summary>The factory is listed and unreadable, and Alpha's and Gamma's results are as without it; nothing
+    /// is read from the develop worktree.</summary>
+    private static async Task AssertFactoryUnreadable(HttpClient client)
+    {
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=one"))
+        {
+            Assert.Equal(["Alpha#1"], SearchFactoryTests.Items(json).Select(SearchFactoryTests.Key));
+            Assert.Equal(["Alpha", "Gamma", Factory], SearchFactoryTests.Strings(json.RootElement.GetProperty("projects")));
+            Assert.Equal([Factory], SearchFactoryTests.Strings(json.RootElement.GetProperty("unreadable")));
+        }
+
+        using (JsonDocument json = await SearchFactoryTests.Search(client, "?q=ten&project=Gamma"))
+        {
+            Assert.Equal(["Gamma#10"], SearchFactoryTests.Items(json).Select(SearchFactoryTests.Key));
+            Assert.Equal([Factory], SearchFactoryTests.Strings(json.RootElement.GetProperty("unreadable")));
+        }
     }
 
     /// <summary>The sample app with the factory's develop worktree at <see cref="TempFactoryRoot.FactoryDevelopPath"/>,

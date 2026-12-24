@@ -98,6 +98,20 @@ public sealed class RepoDocsTests
     }
 
     [Fact]
+    public void Docs_SearchSection_NamesTheProjectSetter()
+    {
+        string docs = Read(Path.Combine("docs", "roomkit.md"));
+        int start = docs.IndexOf("\n### Search\n", StringComparison.Ordinal);
+        Assert.True(start >= 0, "docs/roomkit.md has no Search section");
+        int end = docs.IndexOf("\n#", start + 1, StringComparison.Ordinal);
+        string section = end < 0 ? docs[start..] : docs[start..end];
+
+        Assert.Contains("`setRoomKitSearchProject(name)`", section, StringComparison.Ordinal);
+        Assert.Contains("no project select of its own", section, StringComparison.Ordinal);
+        Assert.Contains("all projects", section, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Docs_NameLastCheck_ItsFormatAndNullCases()
     {
         string docs = Read(Path.Combine("docs", "roomkit.md"));

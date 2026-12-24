@@ -19,13 +19,15 @@
     <Using Include="RoomKit" />
   </ItemGroup>
 
-  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests and TokenScriptTests run these harnesses with node. -->
+  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests, TokenScriptTests, HostRefusedScriptTests and
+       SearchScriptTests run these harnesses with node. -->
   <ItemGroup>
     <None Update="Shared\HostHooksHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\BadgeHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\EditRowHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\TokenHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\HostRefusedHarness.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Shared\SearchHarness.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The weekly plan parity cases (WeekCases/README.md), read by WeekParityTests from the output folder. They are
