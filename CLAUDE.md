@@ -42,7 +42,9 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     real `token.js` with a localStorage stub and a faked `fetch` to check the in-memory token fallback.
     `HostRefusedScriptTests` runs `Shared/HostRefusedHarness.js` the same way: it loads the real `token.js` with a
     stub document, localStorage and a scripted fetch to check `authFetch` on a `421 bad_host`. `HostCheckTests`
-    checks the once-per-app warning of a refused request without a tailnet name.
+    checks the once-per-app warning of a refused request without a tailnet name. `SearchScriptTests` runs
+    `Shared/SearchHarness.js` the same way: it loads the real `search.js` with a stub document and a scripted
+    `authFetch` to check the stale note of a failed live search re-run.
     `CiChangesScriptTests` copies the three `.github/scripts` Python files into a temp folder and runs
     `test_ci_changes.py` with `python3 -m unittest`.
   - `docs/roomkit.md`: the library's docs (the package readme).
