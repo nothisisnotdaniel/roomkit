@@ -15,10 +15,11 @@
 // Host hooks (RoomKit #5): a host app's script, loaded after this one, registers its own code with
 // roomKitHooks.on(name, fn) for one of HostHookNames: "jobCounts" runs after loadJobCounts has set new counts (given
 // the board answer's jobs), "liveChecked" after each live check while the board views are shown (live.js, given
-// { jobsChanged, recovered, firstCheck }). A name's hooks run in registration order, each awaited; one that throws
-// or rejects is written to console.error and the next one runs. The registry is frozen and its list is closed over,
-// so no script can replace or reach it; runRoomKitHooks is only for counts.js and live.js.
-const HostHookNames = Object.freeze(["jobCounts", "liveChecked"]);
+// { jobsChanged, recovered, firstCheck }) and "backlogChecked" after each live check on every view (live.js, given
+// { backlogChanged, changedProjects, firstCheck }). A name's hooks run in registration order, each awaited; one that
+// throws or rejects is written to console.error and the next one runs. The registry is frozen and its list is closed
+// over, so no script can replace or reach it; runRoomKitHooks is only for counts.js and live.js.
+const HostHookNames = Object.freeze(["jobCounts", "liveChecked", "backlogChecked"]);
 
 const [roomKitHooks, runRoomKitHooks] = (() => {
   const hooks = new Map(HostHookNames.map((name) => [name, []]));
