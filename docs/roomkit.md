@@ -114,7 +114,9 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   story then gets its `Category: <name>` line where `StoryCategory.Set` places it (`BacklogEditor.RenderStory` with
   a category); without one the story is as before. The `edit.js` Add form has a Category select (`No category`,
   chosen first, then every name but `security`) and sends `category` only when a name is chosen.
-- The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
+- The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`. A
+  failed live re-run of the `search.js` search keeps the shown results and shows the fixed note `Results may be out
+  of date.` in the search status line until the next good run.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
 - GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has `"backlog":
