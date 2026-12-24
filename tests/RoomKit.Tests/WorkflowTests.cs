@@ -98,9 +98,30 @@ public sealed partial class WorkflowTests
             "dotnet nuget push \"dist/RoomKit.$RELEASE_VERSION.nupkg\" --source github --configfile ",
         ]);
         Assert.Contains("--target \"$RELEASE_TARGET\"", Step(release, "Create GitHub release"), StringComparison.Ordinal);
+        Assert.DoesNotContain("uses:", Step(release, "Create GitHub release"), StringComparison.Ordinal);
         Assert.Contains(
             "subject-path: dist/RoomKit.${{ env.RELEASE_VERSION }}.nupkg\n", Step(release, "Attest build provenance"),
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Release_CreateGitHubRelease_MakesTheTagOnTheTargetFirstThenVerifiesIt()
+    {
+        string step = Step(JobBlock(Workflow("release.yml"), "release"), "Create GitHub release");
+
+        AssertInOrder(step, [
+            "gh api --method POST \"repos/$GITHUB_REPOSITORY/git/refs\" -f ref=\"refs/tags/v$RELEASE_VERSION\" "
+                + "-f sha=\"$RELEASE_TARGET\" > /dev/null",
+            "gh api \"repos/$GITHUB_REPOSITORY/git/ref/tags/v$RELEASE_VERSION\" --jq ",
+            "echo \"The tag v$RELEASE_VERSION is on ${EXISTING#* }, not on $RELEASE_TARGET\" >&2\n",
+            "gh release create \"v$RELEASE_VERSION\" ",
+        ]);
+        string create = Assert.Single(
+            step.Split('\n'), line => line.Contains("gh release create ", StringComparison.Ordinal));
+        Assert.Contains(" --target \"$RELEASE_TARGET\" --verify-tag ", create, StringComparison.Ordinal);
+        Assert.DoesNotContain("git/refs/tags", step, StringComparison.Ordinal);
+        Assert.StartsWith("        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |\n", step, StringComparison.Ordinal);
+        Assert.DoesNotContain("${{", step["        env:\n          GH_TOKEN: ${{ github.token }}\n".Length..], StringComparison.Ordinal);
     }
 
     [Fact]
