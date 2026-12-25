@@ -29,7 +29,8 @@ public static class RoomKitApp
     /// <summary>The fixed body of a refused API request.</summary>
     public const string UnauthorizedBody = "{\"error\":\"unauthorized\"}";
 
-    /// <summary>The host argument that turns config reload off; it is always the last argument.</summary>
+    /// <summary>The host argument that turns config reload off; it always ends the arguments, twice (see
+    /// <c>Create</c>).</summary>
     private const string NoConfigReloadArgument = "--hostBuilder:reloadConfigOnChange=false";
 
     /// <summary>The ASP.NET category that logs every request with its URL (and so its <c>Host</c>).</summary>
@@ -121,10 +122,11 @@ public static class RoomKitApp
 
         // Content root (and so wwwroot) is the server's own output folder, never the current directory. The config is
         // read once: reload is off, and as the last argument it wins over a caller's own value, so no config file is
-        // watched (a native watcher waits on fseventsd on macOS).
+        // watched (a native watcher waits on fseventsd on macOS). It comes twice: a bare caller switch at the end
+        // (`--key` or `/key`, no `=`) takes the next argument as its value, but only one, so the second always counts.
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            Args = [.. launchArgs, NoConfigReloadArgument],
+            Args = [.. launchArgs, NoConfigReloadArgument, NoConfigReloadArgument],
             ContentRootPath = AppContext.BaseDirectory,
             WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot"),
         });

@@ -49,8 +49,13 @@ public sealed class FileWatchTests
         AssertNoReload(factory.Services);
     }
 
-    [Fact]
-    public async Task CallerArgumentDoesNotTurnReloadOn()
+    /// <summary>A bare switch (no <c>=</c>) as the caller's last argument takes the next argument as its value, so it
+    /// must not swallow the app's reload-off argument.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("--Bare")]
+    [InlineData("/bare")]
+    public async Task CallerArgumentDoesNotTurnReloadOn(string? trailing)
     {
         using TempFactoryRoot root = new();
         using TempTokenFolder tokenFolder = new();
@@ -63,6 +68,7 @@ public sealed class FileWatchTests
                 "--environment=Production",
                 "--applicationName=" + typeof(FileWatchTests).Assembly.GetName().Name,
                 ReloadOnArgument,
+                .. (trailing is null ? Array.Empty<string>() : [trailing]),
             ],
             error,
             SampleRoom.Options,
