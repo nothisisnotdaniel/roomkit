@@ -1827,7 +1827,7 @@ body:has(#edit-notice:not([hidden])) {
   color: var(--count-blocked-fg);
 }
 
-/* Search: at the top of the Backlogs (#133), a labelled field and three filters above one card list of results; long
+/* Search: at the top of the Backlogs (#133), a labelled field and two filters above one card list of results; long
    titles wrap. While a query is entered the results stand in place of the backlog. The form's own margin is the
    gap above the backlog. */
 #backlogs.searching > :not(#backlog-search) {
@@ -1867,7 +1867,7 @@ body:has(#edit-notice:not([hidden])) {
   margin-top: 8px;
 }
 
-/* Three filters: two share a row at iPhone width and the third wraps below, so no label is cut off. */
+/* Two filters (Mark and Category) share a row at iPhone width and wrap below each other when it is too narrow. */
 .search-filter {
   flex: 1 1 8em;
   min-width: 0;

@@ -28,7 +28,8 @@ internal sealed record DoctorReport(
 /// <c>git status</c> in the factory root), merged leftover <c>factory/*</c> branches of done jobs (read-only
 /// <c>git rev-parse</c> and <c>git branch</c> per project) and backlog story problems (from
 /// <see cref="BacklogReader"/>, with story files only <c>lstat</c>ed through <see cref="NoFollowStat"/>, never
-/// opened). Every git call has a fixed argument list through <see cref="ProjectGit.Run"/>; nothing is written.</summary>
+/// opened). Every git call has a fixed argument list through <see cref="IDoctorGit"/> (by default
+/// <see cref="ProjectGit.Run"/>); nothing is written.</summary>
 internal static partial class DoctorCheck
 {
     public const int MaxLine = 80;
@@ -57,10 +58,13 @@ internal static partial class DoctorCheck
 
     /// <summary>The report. A project whose backlog is on GitHub (<paramref name="github"/>) has no
     /// <c>backlog.md</c> or story files to check: it is unreadable while its read is loading or failed, and otherwise
-    /// only its merged branches are checked.</summary>
-    public static async Task<DoctorReport> Build(string factoryRoot, DateTimeOffset now, GithubBacklogs? github = null)
+    /// only its merged branches are checked. The git calls go through <paramref name="git"/> (default
+    /// <see cref="ProcessDoctorGit"/>).</summary>
+    public static async Task<DoctorReport> Build(
+        string factoryRoot, DateTimeOffset now, GithubBacklogs? github = null, IDoctorGit? git = null)
     {
         GithubBacklogs backlogs = github ?? GithubBacklogs.None;
+        IDoctorGit runner = git ?? ProcessDoctorGit.Instance;
         IReadOnlyList<RoomJob> jobs = RoomContext.Jobs.ReadAll(factoryRoot);
         Dictionary<string, RoomJob> byId = new(StringComparer.Ordinal);
         foreach (RoomJob job in jobs)
@@ -69,7 +73,7 @@ internal static partial class DoctorCheck
         }
 
         SortedSet<string> unreadable = new(StringComparer.Ordinal);
-        IReadOnlyList<string>? uncommitted = await Uncommitted(factoryRoot);
+        IReadOnlyList<string>? uncommitted = await Uncommitted(factoryRoot, runner);
         if (uncommitted is null)
         {
             unreadable.Add(FactoryName);
@@ -89,7 +93,7 @@ internal static partial class DoctorCheck
                 continue;
             }
 
-            List<DoctorBranch>? merged = await MergedBranches(project, byId);
+            List<DoctorBranch>? merged = await MergedBranches(project, byId, runner);
             if (merged is null)
             {
                 unreadable.Add(project.Name);
@@ -160,14 +164,14 @@ internal static partial class DoctorCheck
 
     /// <summary>The job ids under the jobs folder (<see cref="IJobFormat.JobsFolderPath"/>) that <c>git status</c> in the factory root reports as
     /// untracked or changed, sorted ordinally; <c>null</c> when the root has no <c>.git</c> or git fails.</summary>
-    private static async Task<IReadOnlyList<string>?> Uncommitted(string factoryRoot)
+    private static async Task<IReadOnlyList<string>?> Uncommitted(string factoryRoot, IDoctorGit git)
     {
         if (!HasGit(factoryRoot))
         {
             return null;
         }
 
-        GitResult status = await ProjectGit.Run(
+        GitResult status = await git.Run(
             factoryRoot, ["status", "--porcelain", "--untracked-files=all", "--", RoomContext.Jobs.JobsFolderPath], ProjectGit.Timeout);
         if (!status.Ok)
         {
@@ -219,7 +223,7 @@ internal static partial class DoctorCheck
     /// <summary>The project's merged <c>factory/&lt;id&gt;</c> branches of done jobs, by branch (ordinal); empty
     /// without a <c>.git</c>, <c>null</c> when a git call fails.</summary>
     private static async Task<List<DoctorBranch>?> MergedBranches(
-        ProjectFolder project, IReadOnlyDictionary<string, RoomJob> jobs)
+        ProjectFolder project, IReadOnlyDictionary<string, RoomJob> jobs, IDoctorGit git)
     {
         List<DoctorBranch> branches = [];
         if (!HasGit(project.Path))
@@ -227,7 +231,7 @@ internal static partial class DoctorCheck
             return branches;
         }
 
-        GitResult develop = await ProjectGit.Run(
+        GitResult develop = await git.Run(
             project.Path, ["rev-parse", "--verify", "--quiet", "refs/heads/" + ProjectGit.Branch], ProjectGit.Timeout);
         if (develop.ExitCode < 0)
         {
@@ -235,7 +239,7 @@ internal static partial class DoctorCheck
         }
 
         string target = develop.Ok ? ProjectGit.Branch : "main";
-        GitResult merged = await ProjectGit.Run(
+        GitResult merged = await git.Run(
             project.Path, ["branch", "--format=%(refname:short)", "--merged", target], ProjectGit.Timeout);
         if (!merged.Ok)
         {

@@ -1,0 +1,13 @@
+{
+ "id": "s2",
+ "project": "Solo",
+ "stories": [
+  "backlog/001-s.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "started": "2026-04-01T08:00:00Z",
+ "ended": "2026-04-01T08:00:10Z",
+ "waited": 0
+}

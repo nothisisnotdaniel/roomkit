@@ -95,6 +95,26 @@ public sealed class RepoDocsTests
         Assert.Contains("SetPushBadge", section, StringComparison.Ordinal);
         Assert.Contains("Push badge failed; sent without a badge", section, StringComparison.Ordinal);
         Assert.Contains("Push badge timed out; sent without a badge", section, StringComparison.Ordinal);
+        string flat = Flat(section);
+        Assert.Contains(
+            "With the factory module and no app source, the module sets its default badge after the app's hook: every push carries the blocked-job count",
+            flat, StringComparison.Ordinal);
+        Assert.Contains("`IJobFormat.BlockedStages`", flat, StringComparison.Ordinal);
+        Assert.Contains("An app's own `SetPushBadge` wins", flat, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Docs_SearchSection_NamesTheProjectSetter()
+    {
+        string docs = Read(Path.Combine("docs", "roomkit.md"));
+        int start = docs.IndexOf("\n### Search\n", StringComparison.Ordinal);
+        Assert.True(start >= 0, "docs/roomkit.md has no Search section");
+        int end = docs.IndexOf("\n#", start + 1, StringComparison.Ordinal);
+        string section = end < 0 ? docs[start..] : docs[start..end];
+
+        Assert.Contains("`setRoomKitSearchProject(name)`", section, StringComparison.Ordinal);
+        Assert.Contains("no project select of its own", section, StringComparison.Ordinal);
+        Assert.Contains("all projects", section, StringComparison.Ordinal);
     }
 
     [Fact]

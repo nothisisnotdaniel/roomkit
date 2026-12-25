@@ -611,6 +611,158 @@ public static class WeekPlanReaderTests
         }
     }
 
+    /// <summary>#23: the token on <see cref="WeekPlanReader.Answer"/>. The <c>OnRead</c> seam sees every file read,
+    /// folder listing and git run after the cancellation check, so a path it did not see was not read.</summary>
+    public sealed class Cancellation
+    {
+        private const string StateFile = "state.json";
+
+        [Fact]
+        public async Task CancelledToken_ThrowsAndReadsNoJobFiles()
+        {
+            using TempFactoryRoot root = WithJobs();
+            WeekPlanReader reader = Reader(root);
+            List<string> seen = [];
+            reader.OnRead = seen.Add;
+            using CancellationTokenSource source = new();
+            source.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.Answer(null, InWeekTwo, source.Token));
+
+            Assert.DoesNotContain(seen, path => path.StartsWith(root.JobsPath, StringComparison.Ordinal));
+            Assert.Empty(seen);
+        }
+
+        [Fact]
+        public async Task LiveToken_SeamSeesEveryReadAndTheGitStep()
+        {
+            using TempFactoryRoot root = WithJobs();
+            WeekPlanReader reader = Reader(root);
+            List<string> seen = [];
+            reader.OnRead = seen.Add;
+            using CancellationTokenSource source = new();
+
+            WeekAnswer answer = await reader.Answer(null, InWeekTwo, source.Token);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal(2, seen.Count(IsStatePath(root)));
+            Assert.Contains(Path.Combine(root.Path, "Times", "backlog.md"), seen);
+            Assert.Contains(Path.Combine(root.Path, "factory", "projects.json"), seen);
+            Assert.Contains(Path.Combine(root.Path, "Times"), seen);
+        }
+
+        [Fact]
+        public async Task CancelledAtTheFirstJobState_ThrowsAtTheNextRead()
+        {
+            using TempFactoryRoot root = WithJobs();
+            WeekPlanReader reader = Reader(root);
+            List<string> seen = [];
+            using CancellationTokenSource source = new();
+            reader.OnRead = path =>
+            {
+                seen.Add(path);
+                if (IsStatePath(root)(path))
+                {
+                    source.Cancel();
+                }
+            };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.Answer(null, InWeekTwo, source.Token));
+
+            Assert.Single(seen, path => IsStatePath(root)(path));
+            Assert.True(IsStatePath(root)(seen[^1]), "No read after the cancelling one.");
+        }
+
+        [Theory]
+        [InlineData("factory/projects.json")]
+        [InlineData("Times/backlog.md")]
+        public async Task CancelledAtABacklogRead_RunsNoGit(string relative)
+        {
+            using TempFactoryRoot root = WithJobs();
+            WeekPlanReader reader = Reader(root);
+            string cancelAt = Path.Combine([root.Path, .. relative.Split('/')]);
+            List<string> seen = [];
+            using CancellationTokenSource source = new();
+            reader.OnRead = path =>
+            {
+                seen.Add(path);
+                if (string.Equals(path, cancelAt, StringComparison.Ordinal))
+                {
+                    source.Cancel();
+                }
+            };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.Answer(null, InWeekTwo, source.Token));
+
+            Assert.Equal(cancelAt, seen[^1]);
+            Assert.DoesNotContain(Path.Combine(root.Path, "Times"), seen);
+        }
+
+        [Fact]
+        public async Task MalformedWeek_WithCancelledToken_Is400()
+        {
+            using TempFactoryRoot root = WithJobs();
+            WeekPlanReader reader = Reader(root);
+            List<string> seen = [];
+            reader.OnRead = seen.Add;
+            using CancellationTokenSource source = new();
+            source.Cancel();
+
+            WeekAnswer answer = await reader.Answer("2026xx", InWeekTwo, source.Token);
+
+            Assert.Equal(400, answer.StatusCode);
+            Assert.Equal(WeekPlanReader.InvalidBody, answer.ErrorBody);
+            Assert.Empty(seen);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("202648")]
+        public async Task LiveToken_GivesTheSameAnswerAsNone(string? week)
+        {
+            using TempFactoryRoot root = WithJobs();
+            using CancellationTokenSource source = new();
+
+            WeekAnswer without = await Reader(root).Answer(week, InWeekTwo);
+            WeekAnswer with = await Reader(root).Answer(week, InWeekTwo, source.Token);
+
+            Assert.Equal(200, with.StatusCode);
+            Assert.Equal(
+                JsonSerializer.Serialize(without.Response, JsonSerializerOptions.Web),
+                JsonSerializer.Serialize(with.Response, JsonSerializerOptions.Web));
+        }
+
+        [Fact]
+        public async Task LiveToken_OtherFailure_Is502()
+        {
+            using TempFactoryRoot root = WithJobs();
+            root.WriteProjectsJson("[1]");
+            using CancellationTokenSource source = new();
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo, source.Token);
+
+            Assert.Equal(502, answer.StatusCode);
+            Assert.Equal(WeekPlanReader.FailedBody, answer.ErrorBody);
+        }
+
+        /// <summary><see cref="TwoWeeks"/>, an empty <c>projects.json</c> and two job folders with a state file.
+        /// </summary>
+        private static TempFactoryRoot WithJobs()
+        {
+            TempFactoryRoot root = TwoWeeks();
+            root.WriteProjectsJson("{}");
+            root.AddJob("100-done", "{\"project\":\"Times\",\"stage\":\"done\",\"stories\":[]}");
+            root.AddJob("101-running", RunningJob);
+            return root;
+        }
+
+        private static Func<string, bool> IsStatePath(TempFactoryRoot root)
+        {
+            return path => path.StartsWith(root.JobsPath, StringComparison.Ordinal)
+                && string.Equals(Path.GetFileName(path), StateFile, StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>AC-8: the copied rules stay internal; the reader and its records are the public API.</summary>
     public sealed class Visibility
     {

@@ -168,8 +168,15 @@ function makeRoom() {
   return { log: log, state: state, sandbox: sandbox, document: documentStub, run: run };
 }
 
-function changes(jobs) {
-  return { ok: true, json: async () => ({ jobs: jobs, projects: { Demo: { backlog: "b", stories: "s" } } }) };
+// A good /api/changes answer. projects maps each name to its fingerprints ({ backlog, stories, claims }) or to just
+// its backlog fingerprint (a string, with stories "s"); without it the answer has one project, Demo.
+function changes(jobs, projects) {
+  const given = projects || { Demo: { backlog: "b", stories: "s" } };
+  const answer = {};
+  for (const [name, value] of Object.entries(given)) {
+    answer[name] = typeof value === "string" ? { backlog: value, stories: "s" } : value;
+  }
+  return { ok: true, json: async () => ({ jobs: jobs, projects: answer }) };
 }
 
 function board(jobs) {
@@ -203,6 +210,34 @@ function liveRecorder(room, label) {
   };
 }
 
+// A hook that logs its name and its backlogChecked payload; seen (when given) gets each payload.
+function backlogRecorder(room, label, seen) {
+  return (info) => {
+    room.log.push(backlogEntry(label, info));
+    if (seen) {
+      seen.push(info);
+    }
+  };
+}
+
+function backlogEntry(label, info) {
+  const projects = Array.isArray(info.changedProjects) ? info.changedProjects.join("+") : "not-array";
+  return "backlogChecked:" + label + ":first=" + info.firstCheck + ",changed=" + info.backlogChanged
+    + ",projects=" + projects + ",keys=" + Object.keys(info).sort().join("+");
+}
+
+// Runs one check per step and returns, for each, the backlogChecked entries it logged.
+async function backlogSteps(room, steps) {
+  const logs = [];
+  for (const step of steps) {
+    room.state.changesAnswers.push(step);
+    room.log.length = 0;
+    await room.sandbox.checkChanges();
+    logs.push(room.log.filter((entry) => entry.startsWith("backlogChecked:")));
+  }
+  return logs;
+}
+
 const scenarios = {
   async registry() {
     const room = makeRoom();
@@ -214,6 +249,7 @@ const scenarios = {
       protoName: () => hooks.on("__proto__", () => room.log.push("bad")),
       constructorName: () => hooks.on("constructor", () => room.log.push("bad")),
       caseName: () => hooks.on("JobCounts", () => room.log.push("bad")),
+      backlogCaseName: () => hooks.on("BacklogChecked", () => room.log.push("bad")),
       noName: () => hooks.on(undefined, () => room.log.push("bad")),
       nullHook: () => hooks.on("jobCounts", null),
       stringHook: () => hooks.on("liveChecked", "alert(1)"),
@@ -231,6 +267,7 @@ const scenarios = {
     const results = {};
     results.validJobCounts = hooks.on("jobCounts", () => room.log.push("jobCounts:valid"));
     results.validLiveChecked = hooks.on("liveChecked", () => room.log.push("liveChecked:valid"));
+    results.validBacklogChecked = hooks.on("backlogChecked", () => room.log.push("backlogChecked:valid"));
     const on = hooks.on;
     // A strict script throws on the frozen object; a sloppy one has its assignment ignored.
     let assignOn = "none";
@@ -258,7 +295,8 @@ const scenarios = {
     await room.sandbox.checkChanges();
     return {
       errors: errors,
-      validReturns: [results.validJobCounts === undefined, results.validLiveChecked === undefined],
+      validReturns: [results.validJobCounts === undefined, results.validLiveChecked === undefined,
+        results.validBacklogChecked === undefined],
       frozen: Object.isFrozen(hooks),
       keys: Object.keys(hooks),
       sameOn: room.run("roomKitHooks.on") === on,
@@ -373,6 +411,7 @@ const scenarios = {
     const room = makeRoom();
     const hooks = room.run("roomKitHooks");
     hooks.on("liveChecked", liveRecorder(room, "a"));
+    hooks.on("backlogChecked", backlogRecorder(room, "a"));
     const logs = {};
     async function check(name, prepare, answer) {
       room.log.length = 0;
@@ -455,6 +494,105 @@ const scenarios = {
       checks.push({ log: [...room.log], pending: room.run("livePending") });
     }
     return { loaded: loaded, counts: counts, countsLog: countsLog, checks: checks };
+  },
+
+  // A non-board view: the #board element is hidden and boardViewsVisible() is false.
+  async backlogNonBoard() {
+    const room = makeRoom();
+    room.state.boardVisible = false;
+    room.document.getElementById("board").hidden = true;
+    const hooks = room.run("roomKitHooks");
+    hooks.on("liveChecked", liveRecorder(room, "a"));
+    hooks.on("backlogChecked", backlogRecorder(room, "a"));
+    const logs = [];
+    for (const step of [changes("j1", { Demo: "b1" }), changes("j1", { Demo: "b2" })]) {
+      room.state.changesAnswers.push(step);
+      room.log.length = 0;
+      await room.sandbox.checkChanges();
+      logs.push([...room.log]);
+    }
+    return { logs: logs, pending: room.run("livePending") };
+  },
+
+  async backlogChanges() {
+    const room = makeRoom();
+    const seen = [];
+    room.run("roomKitHooks").on("backlogChecked", backlogRecorder(room, "a", seen));
+    const logs = await backlogSteps(room, [
+      changes("j1", { Demo: "b1", Other: "x" }),
+      changes("j1", { Demo: "b2", Other: "x" }),
+      changes("j1", { Demo: "b2", Other: "x", Added: "n" }),
+      changes("j1", { Demo: "b2", Added: "n" }),
+      changes("j1", { Zed: "z", Demo: "b2" }),
+      changes("j1", { Zed: "z2", Demo: "b3" }),
+    ]);
+    // Each payload has its own array, so a hook that changes it can't change another check's.
+    const ownArrays = seen.every((info, index) => seen.indexOf(info) === index
+      && seen.every((other) => other === info || other.changedProjects !== info.changedProjects));
+    return { logs: logs, ownArrays: ownArrays, pending: room.run("livePending") };
+  },
+
+  async backlogUnchanged() {
+    const room = makeRoom();
+    room.run("roomKitHooks").on("backlogChecked", backlogRecorder(room, "a"));
+    const base = { backlog: "b", stories: "s", claims: "c" };
+    const logs = await backlogSteps(room, [
+      changes("j1", { Demo: base }),
+      changes("j1", { Demo: base }),
+      changes("j1", { Demo: { backlog: "b", stories: "s2", claims: "c" } }),
+      changes("j1", { Demo: { backlog: "b", stories: "s2", claims: "c2" } }),
+      changes("j2", { Demo: { backlog: "b", stories: "s2", claims: "c2" } }),
+    ]);
+    return { logs: logs, pending: room.run("livePending") };
+  },
+
+  async backlogFirstCheck() {
+    const room = makeRoom();
+    room.run("roomKitHooks").on("backlogChecked", backlogRecorder(room, "a"));
+    const logs = await backlogSteps(room, [
+      new Error("offline"),
+      changes("j1", { Demo: "b1" }),
+      changes("j1", { Demo: "b1" }),
+      new Error("offline"),
+      changes("j1", { Demo: "b2" }),
+      changes("j1", { Demo: "b2" }),
+    ]);
+    return { logs: logs, pending: room.run("livePending") };
+  },
+
+  // The board view with both live hooks: the order, a held backlogChecked hook and failing ones.
+  async backlogOrder() {
+    const room = makeRoom();
+    const hooks = room.run("roomKitHooks");
+    const entered = deferred();
+    const release = deferred();
+    hooks.on("liveChecked", liveRecorder(room, "a"));
+    hooks.on("backlogChecked", () => {
+      room.log.push("backlogChecked:throws");
+      throw new Error("hook");
+    });
+    hooks.on("backlogChecked", () => {
+      room.log.push("backlogChecked:rejects");
+      return Promise.reject(new Error("hook"));
+    });
+    hooks.on("backlogChecked", () => {
+      room.log.push("backlogChecked:held");
+      entered.resolve();
+      return release.promise;
+    });
+    hooks.on("backlogChecked", backlogRecorder(room, "after"));
+    room.state.changesAnswers.push(changes("j1", { Demo: "b1" }));
+    const check = room.sandbox.checkChanges();
+    await entered.promise;
+    // As in livePendingHook: a refresh that wrongly ran past the held hook would show up here; this can only miss a
+    // late refresh, never fail at random.
+    await drain();
+    await drain();
+    const whileHeld = [...room.log];
+    const pendingWhileHeld = room.run("livePending");
+    release.resolve();
+    await check;
+    return { whileHeld: whileHeld, pendingWhileHeld: pendingWhileHeld, log: room.log, pending: room.run("livePending") };
   },
 
   async noHooks() {

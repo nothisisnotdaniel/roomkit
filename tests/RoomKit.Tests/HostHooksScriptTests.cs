@@ -15,11 +15,13 @@ public sealed class HostHooksScriptTests : IDisposable
 
     private const string Hook = "keys=firstCheck+jobsChanged+recovered";
 
+    private const string BacklogKeys = "keys=backlogChanged+changedProjects+firstCheck";
+
     private readonly string folder =
         Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "roomkit-host-hooks-" + Guid.NewGuid().ToString("N"))).FullName;
 
     [Fact]
-    public void On_TakesOnlyTheTwoNamesAndFunctions_AndTheRegistryIsFrozenAndConst()
+    public void On_TakesOnlyTheThreeNamesAndFunctions_AndTheRegistryIsFrozenAndConst()
     {
         using JsonDocument result = Run("registry");
         JsonElement root = result.RootElement;
@@ -29,7 +31,7 @@ public sealed class HostHooksScriptTests : IDisposable
             Assert.True(string.Equals("TypeError", attempt.Value.GetString(), StringComparison.Ordinal), attempt.Name + " did not throw a TypeError");
         }
 
-        Assert.Equal(10, root.GetProperty("errors").EnumerateObject().Count());
+        Assert.Equal(11, root.GetProperty("errors").EnumerateObject().Count());
         Assert.True(root.GetProperty("frozen").GetBoolean());
         Assert.Equal(["on"], Strings(root.GetProperty("keys")));
         Assert.True(root.GetProperty("sameOn").GetBoolean());
@@ -39,9 +41,11 @@ public sealed class HostHooksScriptTests : IDisposable
         Assert.Equal("ignored", root.GetProperty("sloppyAssign").GetString());
         Assert.Equal("TypeError", root.GetProperty("reassign").GetString());
         Assert.True(root.GetProperty("loaded").GetBoolean());
-        // Only the two valid hooks ran; none of the refused ones ("bad") was registered.
+        Assert.Equal([true, true, true], root.GetProperty("validReturns").EnumerateArray().Select(item => item.GetBoolean()));
+        // Only the three valid hooks ran; none of the refused ones ("bad") was registered.
         Assert.Equal(
-            ["fetchBoard", "jobCounts:valid", "authFetch", "noteChanges", "liveChecked:valid", "refreshShownViews", "setBoardStatus", "updateRunningTimes"],
+            ["fetchBoard", "jobCounts:valid", "authFetch", "noteChanges", "liveChecked:valid", "backlogChecked:valid", "refreshShownViews",
+                "setBoardStatus", "updateRunningTimes"],
             Strings(root.GetProperty("log")));
     }
 
@@ -142,8 +146,11 @@ public sealed class HostHooksScriptTests : IDisposable
         using JsonDocument result = Run("liveSkipped");
         JsonElement logs = result.RootElement.GetProperty("logs");
 
-        Assert.Equal(["authFetch", "noteChanges", "refreshShownViews", "setBoardStatus"], Strings(logs.GetProperty("boardHidden")));
-        Assert.Equal(["authFetch", "noteChanges", "refreshShownViews", "setBoardStatus", "fetchBoard"], Strings(logs.GetProperty("boardHiddenChanged")));
+        // With the board hidden only the backlogChecked recorder runs; liveChecked does not.
+        Assert.Equal(["authFetch", "noteChanges", Backlog("a", true, false, ""), "refreshShownViews", "setBoardStatus"], Strings(logs.GetProperty("boardHidden")));
+        Assert.Equal(
+            ["authFetch", "noteChanges", Backlog("a", false, false, ""), "refreshShownViews", "setBoardStatus", "fetchBoard"],
+            Strings(logs.GetProperty("boardHiddenChanged")));
         Assert.Equal(["authFetch"], Strings(logs.GetProperty("failed")));
         Assert.Equal(["authFetch"], Strings(logs.GetProperty("notOk")));
         Assert.Equal(["authFetch"], Strings(logs.GetProperty("badData")));
@@ -180,6 +187,99 @@ public sealed class HostHooksScriptTests : IDisposable
     }
 
     [Fact]
+    public void BacklogChecked_RunsOnANonBoardView_WhereLiveCheckedDoesNot()
+    {
+        using JsonDocument result = Run("backlogNonBoard");
+        string[][] logs = [.. result.RootElement.GetProperty("logs").EnumerateArray().Select(Strings)];
+
+        Assert.Equal(2, logs.Length);
+        Assert.Equal(["authFetch", "noteChanges", Backlog("a", true, false, ""), "refreshShownViews", "setBoardStatus"], logs[0]);
+        Assert.Equal(
+            ["authFetch", "noteChanges", Backlog("a", false, true, "Demo"), "refreshShownViews", "setBoardStatus", "refreshSearch"],
+            logs[1]);
+        Assert.DoesNotContain("liveChecked", result.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.False(result.RootElement.GetProperty("pending").GetBoolean());
+    }
+
+    [Fact]
+    public void BacklogChecked_NamesEachProjectWhoseBacklogChanged_SortedAndOnce()
+    {
+        using JsonDocument result = Run("backlogChanges");
+        JsonElement root = result.RootElement;
+        string[][] logs = [.. root.GetProperty("logs").EnumerateArray().Select(Strings)];
+
+        Assert.Equal(
+            [
+                [Backlog("a", true, false, "")],
+                // Demo's backlog fingerprint changed.
+                [Backlog("a", false, true, "Demo")],
+                // A project was added.
+                [Backlog("a", false, true, "Added")],
+                // A project was removed.
+                [Backlog("a", false, true, "Other")],
+                // One removed and one added.
+                [Backlog("a", false, true, "Added+Zed")],
+                // Two changed, given as Zed then Demo: sorted.
+                [Backlog("a", false, true, "Demo+Zed")],
+            ],
+            logs);
+        Assert.True(root.GetProperty("ownArrays").GetBoolean());
+        Assert.False(root.GetProperty("pending").GetBoolean());
+    }
+
+    [Fact]
+    public void BacklogChecked_IsFalse_WhenNothingOrOnlyStoriesClaimsOrJobsChanged()
+    {
+        using JsonDocument result = Run("backlogUnchanged");
+        string[][] logs = [.. result.RootElement.GetProperty("logs").EnumerateArray().Select(Strings)];
+
+        Assert.Equal(5, logs.Length);
+        Assert.Equal([Backlog("a", true, false, "")], logs[0]);
+        // The same answer, then only stories, only claims and only jobs changed.
+        Assert.All(logs[1..], log => Assert.Equal([Backlog("a", false, false, "")], log));
+    }
+
+    [Fact]
+    public void BacklogChecked_FirstCheckIsTrueOnlyOnTheFirstGoodCheck_AndARecoveredCheckReportsAChangeMadeWhileLost()
+    {
+        using JsonDocument result = Run("backlogFirstCheck");
+        string[][] logs = [.. result.RootElement.GetProperty("logs").EnumerateArray().Select(Strings)];
+
+        Assert.Equal(
+            [
+                // Failed: no hook.
+                [],
+                [Backlog("a", true, false, "")],
+                [Backlog("a", false, false, "")],
+                // Failed again: no hook.
+                [],
+                // Recovered: compared with the last good answer, so the change made while lost is reported.
+                [Backlog("a", false, true, "Demo")],
+                [Backlog("a", false, false, "")],
+            ],
+            logs);
+        Assert.False(result.RootElement.GetProperty("pending").GetBoolean());
+    }
+
+    [Fact]
+    public void BacklogChecked_RunsAfterLiveCheckedAndBeforeTheRefresh_IsAwaited_AndSurvivesFailingHooks()
+    {
+        using JsonDocument result = Run("backlogOrder");
+        JsonElement root = result.RootElement;
+        string live = Live("a", true, false, false, "j1");
+
+        Assert.Equal(
+            ["authFetch", "noteChanges", live, "backlogChecked:throws", "console.error", "backlogChecked:rejects", "console.error", "backlogChecked:held"],
+            Strings(root.GetProperty("whileHeld")));
+        Assert.True(root.GetProperty("pendingWhileHeld").GetBoolean());
+        Assert.Equal(
+            ["authFetch", "noteChanges", live, "backlogChecked:throws", "console.error", "backlogChecked:rejects", "console.error", "backlogChecked:held",
+                Backlog("after", true, false, ""), "refreshShownViews", "setBoardStatus", "updateRunningTimes"],
+            Strings(root.GetProperty("log")));
+        Assert.False(root.GetProperty("pending").GetBoolean());
+    }
+
+    [Fact]
     public void NoHooks_CountsAndChecksRunAsBefore()
     {
         using JsonDocument result = Run("noHooks");
@@ -204,7 +304,8 @@ public sealed class HostHooksScriptTests : IDisposable
         int end = docs.IndexOf("\n## ", start + 1, StringComparison.Ordinal);
         string section = end < 0 ? docs[start..] : docs[start..end];
 
-        foreach (string name in new[] { "roomKitHooks.on", "`jobCounts`", "data.jobs", "`liveChecked`", "jobsChanged", "recovered", "firstCheck", "console.error", "caught" })
+        foreach (string name in new[] { "roomKitHooks.on", "`jobCounts`", "data.jobs", "`liveChecked`", "jobsChanged", "recovered", "firstCheck", "console.error", "caught",
+            "`backlogChecked`", "backlogChanged", "changedProjects" })
         {
             Assert.Contains(name, section, StringComparison.Ordinal);
         }
@@ -222,6 +323,11 @@ public sealed class HostHooksScriptTests : IDisposable
     {
         return "liveChecked:" + label + ":first=" + Bool(first) + ",jobs=" + Bool(jobsChanged) + ",recovered=" + Bool(recovered)
             + ",last=" + last + "," + Hook;
+    }
+
+    private static string Backlog(string label, bool first, bool changed, string projects)
+    {
+        return "backlogChecked:" + label + ":first=" + Bool(first) + ",changed=" + Bool(changed) + ",projects=" + projects + "," + BacklogKeys;
     }
 
     private static string Bool(bool value)

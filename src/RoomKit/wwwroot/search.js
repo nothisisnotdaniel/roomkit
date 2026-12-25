@@ -1,12 +1,14 @@
 "use strict";
 
-// Search at the top of the Backlogs view (#133): finds any backlog item across all projects through /api/search by
-// number (#12, Times#12), by words in the title or rest, or by words in its story (searched on the server; story
-// text never comes to the page), with a mark, a project and a category filter. One request per field or filter
-// change, no timer; an answer for an older request is dropped. The form is built once into #backlog-search and
-// kept, so Back from a story finds the same text, filters and results. While a query (field text or a filter) is
-// entered, #backlogs gets the class "searching" and only the search box shows, so the results stand in place of
-// the backlog; with an empty field and no filter the backlog shows again as it was.
+// Search at the top of the Backlogs view (#133): finds any backlog item across all projects and the factory through
+// /api/search by number (#12, Times#12), by words in the title or rest, or by words in its story (searched on the
+// server; story text never comes to the page), with a mark and a category filter. The project is the host's: it
+// passes it with setRoomKitSearchProject (all projects until it does). One request per field or filter change, no
+// timer; an answer for an older request is dropped. The form is built once into #backlog-search and kept, so Back
+// from a story finds the same text, filters and results. While a query (field text, mark or category) is entered,
+// #backlogs gets the class "searching" and only the search box shows, so the results stand in place of the backlog;
+// with an empty field and no mark or category the backlog shows again as it was (a passed project alone is no
+// query).
 // Loaded after tasks.js and before live.js and app.js; their functions (element, titleText, storyHash, openStory,
 // asText, asNumber, asList, categoryChip, Categories) are only called at run time. Read-only: no edit buttons. Only fixed texts and file text
 // through textContent are shown, never server error text.
@@ -14,17 +16,16 @@
 const SearchTexts = {
   label: "Search backlogs",
   markLabel: "Mark",
-  projectLabel: "Project",
   categoryLabel: "Category",
   allCategories: "All categories",
   allMarks: "All marks",
-  allProjects: "All projects",
   hint: "Type a number, title or word.",
   searching: "Searching…",
   none: "No items found.",
   showing: "Showing ",
   of: " of ",
   failed: "Can't search right now.",
+  stale: "Results may be out of date.",
   unreadable: ": backlog can't be read.",
   foundInStory: "Found in story",
 };
@@ -51,7 +52,8 @@ const SearchingClass = "searching";
 let searchRequest = 0;
 // Set by live.js when a backlog or story changed while the view was hidden: the next show searches again.
 let searchStale = false;
-let searchProjectsFilled = false;
+// The project the host passed (setRoomKitSearchProject), or "" for all projects.
+let searchProjectName = "";
 
 // The search box lives in the Backlogs view, so it is shown while Backlogs is.
 function searchShown() {
@@ -73,10 +75,6 @@ function searchField() {
 
 function searchMark() {
   return document.getElementById("search-mark");
-}
-
-function searchProject() {
-  return document.getElementById("search-project");
 }
 
 function searchCategory() {
@@ -123,10 +121,6 @@ function buildSearchView() {
     mark.appendChild(searchOption(value, text));
   }
   mark.addEventListener("change", () => runSearch(true));
-  const project = element("select", "search-select");
-  project.id = "search-project";
-  project.appendChild(searchOption("", SearchTexts.allProjects));
-  project.addEventListener("change", () => runSearch(true));
   const category = element("select", "search-select");
   category.id = "search-category";
   category.appendChild(searchOption("", SearchTexts.allCategories));
@@ -136,11 +130,9 @@ function buildSearchView() {
   category.addEventListener("change", () => runSearch(true));
   const markBox = element("div", "search-filter");
   markBox.append(searchLabel(SearchTexts.markLabel, "search-mark"), mark);
-  const projectBox = element("div", "search-filter");
-  projectBox.append(searchLabel(SearchTexts.projectLabel, "search-project"), project);
   const categoryBox = element("div", "search-filter");
   categoryBox.append(searchLabel(SearchTexts.categoryLabel, "search-category"), category);
-  filters.append(markBox, projectBox, categoryBox);
+  filters.append(markBox, categoryBox);
   form.appendChild(filters);
 
   const status = element("p", "status search-status");
@@ -161,18 +153,6 @@ function showSearchStatus(text, className) {
 // Only the results are replaced, so the field keeps its text and focus.
 function showSearchResults(nodes) {
   document.getElementById("search-results").replaceChildren(...nodes);
-}
-
-// The project filter gets the names of the first answer once; a chosen project stays chosen.
-function fillSearchProjects(names) {
-  if (searchProjectsFilled) {
-    return;
-  }
-  searchProjectsFilled = true;
-  const select = searchProject();
-  for (const name of names) {
-    select.appendChild(searchOption(name, name));
-  }
 }
 
 // One item with only well-formed fields, or null.
@@ -224,17 +204,20 @@ function searchUrl(text, mark, project, category) {
   return url;
 }
 
-// One request for the current field and filters. With an empty field and no filter nothing is sent and the hint is
-// shown. A newer request (or the hint) makes an older answer count for nothing. Searching… is shown only for a change
-// the user made (progress), not for a live re-run. Returns false when it failed.
+// One request for the current field, filters and passed project. With an empty field and no mark or category
+// nothing is sent and the backlog shows, whatever project was passed. A newer request (or the hint) makes an older
+// answer count for nothing. Searching… is shown only for a change the user made (progress), not for a live re-run.
+// A failed run the user started shows the fixed error in place of the results; a failed live re-run keeps the
+// results and shows the fixed stale note in the status line, which the next good run clears. Returns false when it
+// failed.
 async function runSearch(progress) {
   searchRequest += 1;
   const request = searchRequest;
   const text = searchField().value.trim();
   const mark = searchMark().value;
-  const project = searchProject().value;
+  const project = searchProjectName;
   const category = searchCategory().value;
-  if (text === "" && mark === "" && project === "" && category === "") {
+  if (text === "" && mark === "" && category === "") {
     showSearchStatus("");
     showSearchResults([]);
     showSearching(false);
@@ -255,17 +238,19 @@ async function runSearch(progress) {
       throw new Error("data");
     }
   } catch {
-    // A failed live re-run keeps the results shown; live.js tries again on its next check.
+    // Only the newest request speaks. A failed live re-run keeps the results shown and notes they may be out of date;
+    // live.js tries again on its next check.
     if (request === searchRequest && progress) {
       showSearchStatus("");
       showSearchResults([element("p", "error", SearchTexts.failed)]);
+    } else if (request === searchRequest) {
+      showSearchStatus(SearchTexts.stale);
     }
     return false;
   }
   if (request !== searchRequest) {
     return true;
   }
-  fillSearchProjects(result.projects);
   const scroll = window.scrollY;
   renderSearch(result);
   if (searchShown()) {
@@ -343,6 +328,27 @@ function showSearch() {
     searchStale = false;
     refreshSearch();
   }
+}
+
+// Called by the host app with its project choice: a non-empty string searches only that project ("factory" too),
+// "", null or undefined all projects; any other value changes nothing. It may be called before the view is built
+// (the value is kept). When a query is entered, it searches again at once (with Searching…). Returns the search's
+// promise (true when it did not fail), or a promise of true when nothing was searched.
+function setRoomKitSearchProject(name) {
+  if (name === "" || name === null || name === undefined) {
+    searchProjectName = "";
+  } else if (typeof name === "string") {
+    searchProjectName = name;
+  } else {
+    return Promise.resolve(true);
+  }
+  if (searchField() === null) {
+    return Promise.resolve(true);
+  }
+  if (searchField().value.trim() === "" && searchMark().value === "" && searchCategory().value === "") {
+    return Promise.resolve(true);
+  }
+  return runSearch(true);
 }
 
 // Called by app.js for the old #search link: the field gets focus, the page stays at the top.

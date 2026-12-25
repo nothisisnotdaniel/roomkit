@@ -4,8 +4,8 @@
 // room.js globals, a recording self.registration and a fake navigator with the Badging API), runs the named scenario
 // and prints its result as one JSON line. Usage: node BadgeHarness.js <scenario.json>, where the file holds
 // { "name": "...", "wwwroot": "<folder>" }.
-// No timer, no clock and no network: fetch and caches throw if called, and every await is on a returned promise (or
-// one turn of the event loop), never a delay.
+// No timer, no clock and no network: fetch and caches throw if called (the shell scenarios script them instead),
+// and every await is on a returned promise (or one turn of the event loop), never a delay.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -96,7 +96,8 @@ function roomGlobals(target) {
   target.PushAppTexts = { homeScreen: "Add to Home Screen", denied: "Denied" };
 }
 
-// Loads sw.js into its own context. options.navigator is the badge mode, options.notify "ok" or "deferred".
+// Loads sw.js into its own context. options.navigator is the badge mode, options.notify "ok" or "deferred";
+// options.fetch and options.caches, when given, replace the throwing fetch and caches.
 function loadWorker(options) {
   const badgeLog = [];
   const badgePending = [];
@@ -107,8 +108,10 @@ function loadWorker(options) {
     console: console,
     URL: URL,
     Promise: Promise,
-    fetch: forbidden("fetch"),
-    caches: { open: forbidden("caches.open"), keys: forbidden("caches.keys"), delete: forbidden("caches.delete") },
+    fetch: options.fetch || forbidden("fetch"),
+    caches: options.caches
+      || { open: forbidden("caches.open"), keys: forbidden("caches.keys"), delete: forbidden("caches.delete") },
+    Response: Response,
     location: { origin: "https://room.test" },
     clients: { matchAll: forbidden("clients.matchAll"), openWindow: forbidden("clients.openWindow") },
     registration: {
@@ -142,6 +145,17 @@ function loadWorker(options) {
     badgePending: badgePending,
     notifications: notifications,
     notifyPending: notifyPending,
+    // Dispatches one fetch event for url; returns the respondWith promise, or null when the worker left it alone.
+    request(url) {
+      let answer = null;
+      handlers.fetch({
+        request: { method: "GET", url: url },
+        respondWith(promise) {
+          answer = promise;
+        },
+      });
+      return answer;
+    },
     // Dispatches one push with payload; returns the waitUntil promises and whether the handler threw.
     push(payload) {
       const waits = [];
@@ -245,7 +259,64 @@ async function callHelper(page, value) {
   return { answer: answer, promise: isPromise };
 }
 
+// A fake CacheStorage with one cache: entries maps a key (the pathname) to a Response; put records each key.
+function fakeCaches(entries) {
+  const puts = [];
+  const cache = {
+    async match(key) {
+      return Object.prototype.hasOwnProperty.call(entries, key) ? entries[key].clone() : undefined;
+    },
+    async put(key, response) {
+      puts.push(key);
+      entries[key] = response;
+    },
+  };
+  return {
+    puts: puts,
+    entries: entries,
+    storage: { open: async () => cache },
+  };
+}
+
+// One shell request on a fresh worker whose network answers status with body; cached holds the cached body, or
+// null for an empty cache. Returns the answer's status and body, the cache's keys and the keys put.
+async function shellOnce(status, body, cached) {
+  const store = fakeCaches(cached === null ? {} : { "/room.js": new Response(cached, { status: 200 }) });
+  const requests = [];
+  const worker = loadWorker({
+    navigator: "ok",
+    notify: "ok",
+    caches: store.storage,
+    fetch: async (request, init) => {
+      requests.push({ url: request.url, cache: init && init.cache });
+      return new Response(body, { status: status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    },
+  });
+  const answer = await worker.request("https://room.test/room.js");
+  const cachedBody = Object.prototype.hasOwnProperty.call(store.entries, "/room.js")
+    ? await store.entries["/room.js"].clone().text()
+    : null;
+  return {
+    status: answer.status,
+    body: await answer.text(),
+    keys: Object.keys(store.entries),
+    puts: store.puts,
+    cachedBody: cachedBody,
+    requests: requests,
+  };
+}
+
 const scenarios = {
+  // Job 872 AC-10: a shell request answered 421, with and without a cached copy, and a 200 for comparison.
+  async shellRefused() {
+    const refused = '{"error":"bad_host"}';
+    return {
+      cached: await shellOnce(421, refused, "cached shell"),
+      empty: await shellOnce(421, refused, null),
+      ok: await shellOnce(200, "fresh shell", "cached shell"),
+    };
+  },
+
   // AC-1, AC-2, AC-3: one push per badge value, each on a fresh worker.
   async workerValues() {
     const valid = {};

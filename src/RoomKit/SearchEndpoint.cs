@@ -11,7 +11,8 @@ internal sealed record SearchItem(
     string Project, int? Number, string Mark, string Title, string Rest, bool Story, string Match, string? Category);
 
 /// <summary>The <c>GET /api/search</c> response: at most <see cref="SearchEndpoint.MaxItems"/> items, the full
-/// count, every discovered project name and the names of the projects whose <c>backlog.md</c> can't be read.</summary>
+/// count, every discovered project name (then <c>factory</c>) and the names of the backlogs that can't be
+/// read.</summary>
 internal sealed record SearchResponse(
     IReadOnlyList<SearchItem> Items, int Total, IReadOnlyList<string> Projects, IReadOnlyList<string> Unreadable);
 
@@ -19,13 +20,16 @@ internal sealed record SearchResponse(
 /// set).</summary>
 internal sealed record SearchQuery(string Text, string? Mark, string? Project, string? Category = null);
 
-/// <summary><c>GET /api/search?q=&amp;mark=&amp;project=&amp;category=</c>: finds backlog items across every discovered project by
+/// <summary><c>GET /api/search?q=&amp;mark=&amp;project=&amp;category=</c>: finds backlog items across every discovered project,
+/// then the factory's own backlog (<see cref="FactoryBacklog"/>, named <c>factory</c> as in <c>/api/backlogs</c>), by
 /// number (<c>#N</c>, <c>Name#N</c>), by words in the title or rest, or else by words in the story (read only
 /// through <see cref="StoryReader.Read"/>, and only for an item that passes the filters and did not match on its
 /// title, or for its category: at most once per item). A GitHub backlog comes from the
 /// <see cref="GithubBacklogWatcher"/>'s memory, and so does each item's story text (the text <c>/api/story</c>
 /// serves): it feeds the story match, the category when the JSON has none, and <c>Story</c>, which is true only for
-/// a number that is there once and has a story text. Read-only; <c>q</c> is only compared as text, never used as a
+/// a number that is there once and has a story text. The factory's backlog comes from that memory when its
+/// <c>factory</c> row says github (no git, no job.py), else from <see cref="BacklogSource.ForFactory"/> (its develop
+/// worktree, or the <c>backlog</c> worktree while a factory job runs); a set reason makes it unreadable. Read-only; <c>q</c> is only compared as text, never used as a
 /// path, pattern or log value.</summary>
 internal static partial class SearchEndpoint
 {
@@ -55,7 +59,8 @@ internal static partial class SearchEndpoint
     public static void Map(WebApplication app)
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
-            FactoryRoot root, BacklogWorktree worktree, GithubBacklogWatcher github, HttpContext context) =>
+            FactoryRoot root, BacklogWorktree worktree, FactoryBacklog factory, GithubBacklogWatcher github,
+            HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
@@ -66,12 +71,17 @@ internal static partial class SearchEndpoint
                 return Results.Content(InvalidBody, "application/json", statusCode: StatusCodes.Status400BadRequest);
             }
 
-            return Results.Json(Build(await BacklogSource.ForAll(projects, worktree, githubBacklogs), query, githubBacklogs));
+            // A factory github row makes the factory entry come from memory: its develop worktree is not looked at.
+            FactorySource? factorySource = githubBacklogs.IsGithub(FactoryBacklog.Name)
+                ? null
+                : await BacklogSource.ForFactory(factory, worktree);
+            return Results.Json(Build(
+                await BacklogSource.ForAll(projects, worktree, githubBacklogs), query, githubBacklogs, factorySource));
         });
     }
 
     /// <summary>The checked query, or <c>null</c> for a repeated parameter, an unknown mark or category, a project
-    /// that is not a discovered name or a <c>q</c> over <see cref="MaxQueryLength"/> characters. An empty
+    /// that is neither a discovered name nor <c>factory</c> or a <c>q</c> over <see cref="MaxQueryLength"/> characters. An empty
     /// <c>mark</c>, <c>project</c> or <c>category</c> means no filter.</summary>
     public static SearchQuery? Check(IQueryCollection query, IReadOnlyList<ProjectFolder> projects)
     {
@@ -97,6 +107,7 @@ internal static partial class SearchEndpoint
 
         string? project = Optional(query, "project");
         if (project is not null
+            && !string.Equals(project, FactoryBacklog.Name, StringComparison.Ordinal)
             && !projects.Any(folder => string.Equals(folder.Name, project, StringComparison.Ordinal)))
         {
             return null;
@@ -111,10 +122,32 @@ internal static partial class SearchEndpoint
         return new SearchQuery(text.Trim(), mark, project, category);
     }
 
-    public static SearchResponse Build(IReadOnlyList<ProjectFolder> projects, SearchQuery query, GithubBacklogs? github = null)
+    /// <summary>The response for the projects' source folders, then the <c>factory</c> entry: from memory when
+    /// <c>factory</c> is a GitHub row of <paramref name="github"/>, else from <paramref name="factory"/> when given
+    /// (unreadable when it has a reason). Without either there is no factory entry.</summary>
+    public static SearchResponse Build(
+        IReadOnlyList<ProjectFolder> projects, SearchQuery query, GithubBacklogs? github = null, FactorySource? factory = null)
     {
         GithubBacklogs backlogs = github ?? GithubBacklogs.None;
+        List<string> names = [.. projects.Select(project => project.Name)];
         List<string> unreadable = [];
+        List<ProjectFolder> sources = [.. projects];
+        bool factoryUnreadable = false;
+        if (backlogs.IsGithub(FactoryBacklog.Name))
+        {
+            sources.Add(new ProjectFolder(FactoryBacklog.Name, ""));
+            names.Add(FactoryBacklog.Name);
+        }
+        else if (factory is not null)
+        {
+            names.Add(FactoryBacklog.Name);
+            factoryUnreadable = factory.Source is null;
+            if (factory.Source is not null)
+            {
+                sources.Add(factory.Source);
+            }
+        }
+
         List<(SearchItem Item, StoryText Story)> numbers = [];
         List<(SearchItem Item, StoryText Story)> titles = [];
         List<(SearchItem Item, StoryText Story)> stories = [];
@@ -130,7 +163,7 @@ internal static partial class SearchEndpoint
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-        foreach (ProjectFolder project in projects)
+        foreach (ProjectFolder project in sources)
         {
             BacklogFile? file = backlogs.Read(project);
             if (file is null)
@@ -187,10 +220,16 @@ internal static partial class SearchEndpoint
             }
         }
 
+        // The factory comes after the projects, in unreadable too.
+        if (factoryUnreadable)
+        {
+            unreadable.Add(FactoryBacklog.Name);
+        }
+
         // The category is read only for the items that are returned (the story is kept from an earlier read).
         List<(SearchItem Item, StoryText Story)> all = [.. numbers, .. titles, .. stories, .. filtered];
         return new SearchResponse(
-            all.Take(MaxItems).Select(found => found.Item with { Category = found.Story.Category }).ToList(), all.Count, projects.Select(project => project.Name).ToList(), unreadable);
+            all.Take(MaxItems).Select(found => found.Item with { Category = found.Story.Category }).ToList(), all.Count, names, unreadable);
     }
 
     // Only a numbered line with a story link is read, and only through StoryReader (fenced to backlog/, no-follow,

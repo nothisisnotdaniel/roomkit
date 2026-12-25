@@ -29,6 +29,10 @@ public static class RoomKitApp
     /// <summary>The fixed body of a refused API request.</summary>
     public const string UnauthorizedBody = "{\"error\":\"unauthorized\"}";
 
+    /// <summary>The host argument that turns config reload off; it always ends the arguments, twice (see
+    /// <c>Create</c>).</summary>
+    private const string NoConfigReloadArgument = "--hostBuilder:reloadConfigOnChange=false";
+
     /// <summary>The ASP.NET category that logs every request with its URL (and so its <c>Host</c>).</summary>
     private const string RequestLogCategory = "Microsoft.AspNetCore.Hosting.Diagnostics";
 
@@ -75,7 +79,9 @@ public static class RoomKitApp
     /// there is no factory root. A missing token file is created (the token itself is never written to
     /// <paramref name="error"/>). <paramref name="onListen"/> is a test seam called for every endpoint Kestrel listens
     /// on (through the public <c>ConfigureEndpointDefaults</c>); <c>null</c> in production. <paramref name="factory"/>
-    /// adds the factory features; <paramref name="addServices"/> runs before the host is built.</summary>
+    /// adds the factory features; <paramref name="addServices"/> runs before the host is built. The config
+    /// (<c>appsettings*.json</c>, arguments, environment) is read once: config reload is always off, and no argument
+    /// turns it on.</summary>
     public static WebApplication? Create(
         string[] args,
         TextWriter error,
@@ -114,10 +120,13 @@ public static class RoomKitApp
             return null;
         }
 
-        // Content root (and so wwwroot) is the server's own output folder, never the current directory.
+        // Content root (and so wwwroot) is the server's own output folder, never the current directory. The config is
+        // read once: reload is off, and as the last argument it wins over a caller's own value, so no config file is
+        // watched (a native watcher waits on fseventsd on macOS). It comes twice: a bare caller switch at the end
+        // (`--key` or `/key`, no `=`) takes the next argument as its value, but only one, so the second always counts.
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            Args = launchArgs,
+            Args = [.. launchArgs, NoConfigReloadArgument, NoConfigReloadArgument],
             ContentRootPath = AppContext.BaseDirectory,
             WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot"),
         });
@@ -183,11 +192,17 @@ public static class RoomKitApp
         RoomServices services = new(builder.Services, builder.Configuration);
         if (factory is not null && root is not null)
         {
-            FactoryModule.AddServices(services, root, dataFolder);
+            FactoryModule.AddServices(services, factory, root, dataFolder);
         }
 
         AddPush(builder, dataFolder);
         addServices?.Invoke(services);
+        if (factory is not null && root is not null)
+        {
+            // After the app's hook, so an app's own badge source wins.
+            FactoryModule.AddPushBadge(services, factory.Jobs, root);
+        }
+
         configure?.Invoke(builder);
 
         // RoomKit's web files are static web assets: a published app has them in its wwwroot, a built one finds them
@@ -200,12 +215,20 @@ public static class RoomKitApp
         WebApplication app = builder.Build();
         HashSet<string> appPostRoutes = new(StringComparer.Ordinal);
         FrozenSet<string>? postRoutes = null;
+        ILogger hostLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(HostCheck.LogCategory);
+        int notConfiguredLogged = 0;
         app.Use(async (context, next) =>
         {
             context.Response.Headers.ContentSecurityPolicy = ContentSecurityPolicy;
             context.Response.Headers.XContentTypeOptions = "nosniff";
             if (!IsAllowedHost(context.Request, tailnetHost, tailnetPort))
             {
+                // Once per built app, only while no tailnet name is set; a fixed text, never the Host value.
+                if (tailnetHost is null && Interlocked.Exchange(ref notConfiguredLogged, 1) == 0)
+                {
+                    hostLogger.LogWarning(HostCheck.NotConfiguredWarning);
+                }
+
                 await HostCheck.WriteRefused(context.Response);
                 return;
             }

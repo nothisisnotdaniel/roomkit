@@ -1,0 +1,11 @@
+{
+ "id": "x-nostart",
+ "project": "Alpha",
+ "stories": [
+  "backlog/001-a.md"
+ ],
+ "stage": "done",
+ "decision": "APPROVE",
+ "path": "full",
+ "ended": "2026-03-01T11:00:00Z"
+}

@@ -16,17 +16,20 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
   `TempTokenFolder`) or a repo copy (`RepoCopy`), each in its own temp folder deleted on dispose. Work in another
   process (`dotnet pack`, `/bin/sh`, PowerShell) is awaited for its exit with a named, bounded timeout, never with
   a delay. The login check tests are skipped on Windows or without `jq`; `CiChangesScriptTests` is skipped on
-  Windows or without `python3` on PATH.
+  Windows or without `python3` on PATH. `ModuleSetup` sets `DOTNET_USE_POLLING_FILE_WATCHER=1` for the test
+  process, so that no test host waits on fseventsd.
 - **Layout:**
   - `RoomKit.slnx`, `Directory.Build.props` (nullable, implicit usings, code style in build), `.editorconfig`,
     `.gitattributes` (LF everywhere), `.gitignore` (`bin/`, `obj/`).
   - `src/RoomKit/`: the library (`RoomKitApp`, `RoomKitOptions`, `FactoryModule`, `IJobFormat` and the endpoints
     and services; `WeekPlanReader.cs` (public) with the internal `WeekPlans.cs` and `WeekResolver.cs`, job.py's
-    weekly plan rules), `wwwroot/` (the shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
+    weekly plan rules; `BacklogEstimate.cs` and `EstimateCache.cs`, job.py's estimate rules), `wwwroot/` (the
+    shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
     `updater.sh`/`.ps1`, packed into the package).
   - `tests/RoomKit.Tests/`: the tests, the sample apps (`SampleRoom`, `CoreRoom`) and `Shared/` (fixtures:
     `TempFactoryRoot`, `TempTokenFolder`, `PushFakes`, `PushTestData`, `RepoCopy`, `WindowsReleaseFixture` and
-    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`).
+    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`/
+    `FactoryToolsFact`). `WeekCases/` and `EstimateCases/` hold job.py's own output for the parity tests.
     `WorkflowTests` reads the two workflows as text, `ReleaseVersionScriptTests`, `DevelopVersionScriptTests` and
     `OldPrereleasesScriptTests` run the release scripts, `ReleaseStepScriptTests` runs `release.yml`'s own `run:`
     blocks (event check, version, release, both prunes) with a fake `git` and `gh`, `PushLoginCheckScriptTests` runs
@@ -38,8 +41,16 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `BadgeScriptTests` runs `Shared/BadgeHarness.js` the same way: it loads the real `sw.js` and `push.js` with a
     fake Badging API to check the push `badge` field and `setRoomKitBadge`. `EditRowScriptTests` runs
     `Shared/EditRowHarness.js` the same way: it loads the real `edit.js` to check `editRow`'s buttons, confirm
-    texts, requests and edit notice. `CiChangesScriptTests` copies the three `.github/scripts` Python files into
-    a temp folder and runs `test_ci_changes.py` with `python3 -m unittest`.
+    texts, requests and edit notice. `TokenScriptTests` runs `Shared/TokenHarness.js` the same way: it loads the
+    real `token.js` with a localStorage stub and a faked `fetch` to check the in-memory token fallback.
+    `HostRefusedScriptTests` runs `Shared/HostRefusedHarness.js` the same way: it loads the real `token.js` with a
+    stub document, localStorage and a scripted fetch to check `authFetch` on a `421 bad_host`. `SearchScriptTests`
+    runs `Shared/SearchHarness.js` the same way: it loads the real `search.js` with a stub document and a scripted
+    `authFetch` to check the stale note of a failed live search re-run. `SearchProjectScriptTests` runs
+    `Shared/SearchProjectHarness.js` the same way, with an `authFetch` that records URLs, to check the search form and
+    `setRoomKitSearchProject`. `HostCheckTests` checks the once-per-app warning of a refused request without a tailnet name.
+    `CiChangesScriptTests` copies the three `.github/scripts` Python files into a temp folder and runs
+    `test_ci_changes.py` with `python3 -m unittest`.
   - `docs/roomkit.md`: the library's docs (the package readme).
   - `.github/workflows/ci.yml` (for PRs into and pushes to `develop`: a `changes` job on Ubuntu runs
     `.github/scripts/ci_changes.py`, and the `test` job on macOS and Windows runs only when something other than
@@ -69,3 +80,6 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
 - Don't check a path, tag or file and then use it by name later: open it once and check the open handle, or re-check right before use.
 - Notices a user reads in the web view name no tools, commands or file syntax (job.py, (after:)); say what happened and what to do next.
 - Bound every wait on a process or host-supplied code with a timeout, including reading its output after it exits.
+
+## Docs
+- `docs/decisions/README.md`: the index of the decision records (`docs/decisions/NNN-<slug>.md`) that `/factory grill` writes; read the records whose item or topic your job touches.

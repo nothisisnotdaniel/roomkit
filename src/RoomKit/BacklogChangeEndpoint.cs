@@ -1162,21 +1162,21 @@ internal static class GithubChange
         {
             case "story":
                 return new GithubPlan([new JobPyCall(
-                    ["backlog", "story", "--project", project, "--expect-story=" + request.StoryVersion, Number(item)],
+                    ["backlog", "story", "--project=" + project, "--expect-story=" + request.StoryVersion, Number(item)],
                     request.Markdown)]);
             case "note":
                 return One([.. Item("note", project, item), "--", request.Note!]);
             default:
                 return string.Equals(request.Category, item.Category, StringComparison.Ordinal)
                     ? GithubPlan.Invalid
-                    : One(["category", "--project", project, Number(item), request.Category!]);
+                    : One(["category", "--project=" + project, Number(item), request.Category!]);
         }
     }
 
     private static IReadOnlyList<string> Capture(string project, BacklogChangeRequest request)
     {
         List<string> arguments =
-            ["backlog", "capture", "--project", project, "--title=" + request.Title!, "--text=" + request.Text!];
+            ["backlog", "capture", "--project=" + project, "--title=" + request.Title!, "--text=" + request.Text!];
         if (RoomContext.Options.CaptureNote is string note)
         {
             arguments.Add("--note=" + note);
@@ -1185,7 +1185,7 @@ internal static class GithubChange
         return arguments;
     }
 
-    /// <summary><c>add --project P [--top] -- &lt;json&gt;</c>, the item serialized by System.Text.Json; refused as
+    /// <summary><c>add --project=P [--top] -- &lt;json&gt;</c>, the item serialized by System.Text.Json; refused as
     /// <c>409 refused</c> without a category, since job.py needs one.</summary>
     private static GithubPlan Add(string project, BacklogChangeRequest request)
     {
@@ -1195,7 +1195,7 @@ internal static class GithubChange
                 [], Error(StatusCodes.Status409Conflict, BacklogChangeEndpoint.Refused, ChooseCategory));
         }
 
-        List<string> arguments = ["add", "--project", project];
+        List<string> arguments = ["add", "--project=" + project];
         if (request.Where == AddPosition.Top)
         {
             arguments.Add("--top");
@@ -1242,7 +1242,7 @@ internal static class GithubChange
 
     private static List<string> Item(string command, string project, BacklogEntry item)
     {
-        return ["backlog", command, "--project", project, Number(item)];
+        return ["backlog", command, "--project=" + project, Number(item)];
     }
 
     /// <summary>The job.py calls of a reorder or stop-line edit, in order, or <c>null</c> when the request does not fit
@@ -1272,7 +1272,7 @@ internal static class GithubChange
 
             case "stop_remove":
                 return stop is not null && request.Line == stop
-                    ? [["unstop", "--project", project]]
+                    ? [["unstop", "--project=" + project]]
                     : null;
             default:
                 return null;
@@ -1323,7 +1323,7 @@ internal static class GithubChange
 
     private static IReadOnlyList<string> Move(string project, BacklogEntry item, string where, BacklogEntry? anchor = null)
     {
-        List<string> arguments = ["backlog", "move", "--project", project, Number(item), where];
+        List<string> arguments = ["backlog", "move", "--project=" + project, Number(item), where];
         if (anchor is not null)
         {
             arguments.Add(Number(anchor));
@@ -1334,7 +1334,7 @@ internal static class GithubChange
 
     private static IReadOnlyList<string> Stop(string project, string where, BacklogEntry item)
     {
-        return ["backlog", "stop", "--project", project, where, Number(item)];
+        return ["backlog", "stop", "--project=" + project, where, Number(item)];
     }
 
     private static string Number(BacklogEntry entry)

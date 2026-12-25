@@ -5,7 +5,8 @@ namespace RoomKit.Tests;
 /// <summary>The <c>run:</c> blocks of <c>release.yml</c>'s event check, version, release and prune steps, run with
 /// <c>/bin/bash -e</c> (as GitHub does), a fake <c>git</c> and <c>gh</c> first on <c>PATH</c>, copies of the scripts and
 /// its own temp folder (deleted on dispose). The fake <c>gh</c> logs every call as <c>&lt;argument&gt;</c>s, one line
-/// per call, prints a fixed listing and can fail the listing or the delete that names one text.</summary>
+/// per call, prints a fixed listing and can fail the listing or the delete that names one text. Its refs API POST
+/// exits <c>$FAKE_CREATE_EXIT</c>, and its tag read prints <c>$FAKE_REF</c> and exits <c>$FAKE_REF_EXIT</c>.</summary>
 [UnsupportedOSPlatform("windows")]
 public sealed class ReleaseStepScriptTests : IDisposable
 {
@@ -50,6 +51,11 @@ public sealed class ReleaseStepScriptTests : IDisposable
             "gh",
             "{ for argument in \"$@\"; do printf '<%s>' \"$argument\"; done; echo; } >> \"$FAKE_DIR/calls\"\n"
             + "case \" $* \" in\n"
+            + "  *' POST '*)\n"
+            + "    exit \"$FAKE_CREATE_EXIT\" ;;\n"
+            + "  */git/ref/tags/*)\n"
+            + "    printf '%s\\n' \"$FAKE_REF\"\n"
+            + "    exit \"$FAKE_REF_EXIT\" ;;\n"
             + "  *' list '* | *' --paginate '*)\n"
             + "    printf '%s' \"$FAKE_LIST\"\n"
             + "    exit \"$FAKE_LIST_EXIT\" ;;\n"
@@ -65,6 +71,9 @@ public sealed class ReleaseStepScriptTests : IDisposable
         environment["FAKE_LIST"] = "";
         environment["FAKE_LIST_EXIT"] = "0";
         environment["FAKE_FAIL"] = "no such text";
+        environment["FAKE_CREATE_EXIT"] = "0";
+        environment["FAKE_REF"] = "";
+        environment["FAKE_REF_EXIT"] = "0";
         environment["GITHUB_OUTPUT"] = Path.Combine(folder, "output");
         environment["GITHUB_REPOSITORY"] = "someone/roomkit";
         environment["GITHUB_REPOSITORY_OWNER"] = "someone";
@@ -228,10 +237,66 @@ public sealed class ReleaseStepScriptTests : IDisposable
         environment["RELEASE_TARGET"] = Sha;
 
         Assert.Equal(0, Run("release", "Create GitHub release").Code);
-        Assert.Equal(
-            ["<release><create><v" + version + "><dist/RoomKit." + version + ".nupkg><dist/SHA256SUMS><--title><RoomKit "
-                + version + "><--generate-notes><--target><" + Sha + ">" + flag],
-            Calls());
+        Assert.Equal([CreateTag(version), CreateRelease(version, flag)], Calls());
+    }
+
+    [UnixFact]
+    public void CreateGitHubRelease_TagPushedOnAnotherCommitAfterTheVersionJob_IsRefused()
+    {
+        Push();
+        Assert.Equal(0, Run("version", "Version").Code);
+        foreach (string line in Output().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] pair = line.Split('=', 2);
+            environment[pair[0]] = pair[1];
+        }
+
+        environment["FAKE_CREATE_EXIT"] = "1";
+        environment["FAKE_REF"] = "commit " + OtherSha;
+
+        (int code, _, string error) = Run("release", "Create GitHub release");
+
+        Assert.Equal((1, "The tag v0.3.1-develop.7 is on " + OtherSha + ", not on " + Sha + "\n"), (code, error));
+        Assert.Equal([CreateTag("0.3.1-develop.7"), ReadTag("0.3.1-develop.7")], Calls());
+    }
+
+    [UnixFact]
+    public void CreateGitHubRelease_TagAlreadyOnTheTarget_GoesOnToTheRelease()
+    {
+        environment["RELEASE_VERSION"] = "0.3.1";
+        environment["RELEASE_TARGET"] = Sha;
+        environment["FAKE_CREATE_EXIT"] = "1";
+        environment["FAKE_REF"] = "commit " + Sha;
+
+        Assert.Equal(0, Run("release", "Create GitHub release").Code);
+        Assert.Equal([CreateTag("0.3.1"), ReadTag("0.3.1"), CreateRelease("0.3.1", "")], Calls());
+    }
+
+    [UnixFact]
+    public void CreateGitHubRelease_FailedCreateAndFailedRead_StopsBeforeTheRelease()
+    {
+        environment["RELEASE_VERSION"] = "0.3.1";
+        environment["RELEASE_TARGET"] = Sha;
+        environment["FAKE_CREATE_EXIT"] = "1";
+        environment["FAKE_REF"] = "commit " + Sha;
+        environment["FAKE_REF_EXIT"] = "1";
+
+        Assert.NotEqual(0, Run("release", "Create GitHub release").Code);
+        Assert.Equal([CreateTag("0.3.1"), ReadTag("0.3.1")], Calls());
+    }
+
+    [UnixFact]
+    public void CreateGitHubRelease_AnnotatedTag_IsRefusedWithItsObjectSha()
+    {
+        environment["RELEASE_VERSION"] = "0.3.1";
+        environment["RELEASE_TARGET"] = Sha;
+        environment["FAKE_CREATE_EXIT"] = "1";
+        environment["FAKE_REF"] = "tag " + Sha;
+
+        (int code, _, string error) = Run("release", "Create GitHub release");
+
+        Assert.Equal((1, "The tag v0.3.1 is on " + Sha + ", not on " + Sha + "\n"), (code, error));
+        Assert.Equal([CreateTag("0.3.1"), ReadTag("0.3.1")], Calls());
     }
 
     [UnixFact]
@@ -345,6 +410,16 @@ public sealed class ReleaseStepScriptTests : IDisposable
             Directory.Delete(folder, recursive: true);
         }
     }
+
+    private static string CreateTag(string version) =>
+        "<api><--method><POST><repos/someone/roomkit/git/refs><-f><ref=refs/tags/v" + version + "><-f><sha=" + Sha + ">";
+
+    private static string ReadTag(string version) =>
+        "<api><repos/someone/roomkit/git/ref/tags/v" + version + "><--jq><.object.type + \" \" + .object.sha>";
+
+    private static string CreateRelease(string version, string flag) =>
+        "<release><create><v" + version + "><dist/RoomKit." + version + ".nupkg><dist/SHA256SUMS><--title><RoomKit "
+            + version + "><--generate-notes><--target><" + Sha + "><--verify-tag>" + flag;
 
     private static string DeleteTag(string tag) => "<release><delete><" + tag + "><--cleanup-tag><--yes>";
 

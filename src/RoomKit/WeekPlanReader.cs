@@ -80,7 +80,9 @@ public sealed record WeekJobFiles(string JobsFolder, string StateFile)
         return value;
     }
 
-    private static string CheckName(string value, string name)
+    /// <summary>The value when it is one plain file or folder name, else <see cref="ArgumentException"/> naming
+    /// <paramref name="name"/>.</summary>
+    internal static string CheckName(string value, string name)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Length == 0 || value is "." or ".." || value.AsSpan().IndexOfAny("/\\:\0") >= 0
@@ -94,15 +96,21 @@ public sealed record WeekJobFiles(string JobsFolder, string StateFile)
 }
 
 /// <summary>One week answer: the HTTP status, and either a fixed error body (<see cref="WeekPlanReader.InvalidBody"/>,
-/// <see cref="WeekPlanReader.NoPlanBody"/> or <see cref="WeekPlanReader.FailedBody"/>) or the response.</summary>
+/// <see cref="WeekPlanReader.NoPlanBody"/>, <see cref="WeekPlanReader.FailedBody"/>,
+/// <see cref="WeekPlanReader.LoadingBody"/> or <see cref="WeekPlanReader.GithubFailedBody"/>) or the response.
+/// </summary>
 public sealed record WeekAnswer(int StatusCode, string? ErrorBody, WeekResponse? Response);
 
 /// <summary>The weekly plans of a factory root, read and resolved in process with the rules of the factory's
 /// <c>job.py week</c> (nothing but two read-only git calls is run). <see cref="ListWeeks"/> lists the plans,
-/// <see cref="ResolveJson"/> gives one week's resolved plan as job.py prints it, and <see cref="Answer"/> gives a
-/// host's week endpoint its whole answer: without a week the current one (or <c>week</c> and <c>plan</c>
-/// <c>null</c>), a malformed week <c>400</c> before anything is read, a week that is not listed <c>404</c>, and any
-/// failure the fixed <c>502</c> body; no path, exception or git output is ever in it.</summary>
+/// <see cref="ResolveJson"/> gives one week's resolved plan as job.py prints it, and
+/// <see cref="Answer(string, DateOnly, GithubBacklogs, CancellationToken)"/> gives a host's week endpoint its whole
+/// answer: without a week the current one (or <c>week</c> and <c>plan</c> <c>null</c>), a malformed week <c>400</c>
+/// before anything is read, a week that is not listed <c>404</c>, and any failure the fixed <c>502</c> body; no path,
+/// exception or git output is ever in it. Given a <see cref="GithubBacklogs"/> snapshot, refs into a GitHub backlog
+/// resolve from it, and a plan that resolved but read a GitHub backlog that is loading or failed gives
+/// <see cref="LoadingBody"/> or <see cref="GithubFailedBody"/>; without one a GitHub backlog is no backlog, as before.
+/// </summary>
 public sealed partial class WeekPlanReader
 {
     /// <summary>The config key of the plans folder (job.py: the <c>FACTORY_PLANS_DIR</c> variable).</summary>
@@ -116,6 +124,13 @@ public sealed partial class WeekPlanReader
 
     /// <summary>The <c>502</c> body for every failure.</summary>
     public const string FailedBody = "{\"error\":\"week_failed\"}";
+
+    /// <summary>The <c>502</c> body when the plan resolved but a GitHub backlog it reads is not read yet.</summary>
+    public const string LoadingBody = "{\"error\":\"week_failed\",\"reason\":\"loading\"}";
+
+    /// <summary>The <c>502</c> body when the plan resolved but a GitHub backlog it reads failed its last read (it wins
+    /// over <see cref="LoadingBody"/>).</summary>
+    public const string GithubFailedBody = "{\"error\":\"week_failed\",\"reason\":\"github_failed\"}";
 
     private const string WeekParameter = "week";
 
@@ -160,11 +175,21 @@ public sealed partial class WeekPlanReader
         this.jobs = jobs;
     }
 
+    /// <summary>Test seam (#23): called with the full path just before each file read, folder listing and git run
+    /// of <see cref="Answer(string, DateOnly, GithubBacklogs, CancellationToken)"/> and <see cref="ResolveJson"/>,
+    /// after the cancellation check.</summary>
+    internal Action<string>? OnRead { get; set; }
+
     /// <summary>The plans, in name order, with <c>current</c> on the last one whose dates hold
     /// <paramref name="today"/>; <c>null</c> when the plans folder can't be listed.</summary>
     public IReadOnlyList<WeekEntry>? ListWeeks(DateOnly today)
     {
-        JsonArray? rows = WeekPlans.ListPlans(plansFolder, today);
+        return ListWeeks(today, WeekReads.None);
+    }
+
+    private IReadOnlyList<WeekEntry>? ListWeeks(DateOnly today, WeekReads reads)
+    {
+        JsonArray? rows = WeekPlans.ListPlans(plansFolder, today, reads);
         if (rows is null)
         {
             return null;
@@ -188,14 +213,7 @@ public sealed partial class WeekPlanReader
     {
         try
         {
-            string? path = IsWeek(week) ? WeekPlans.WeekPlan(plansFolder, week) : null;
-            JsonObject? loaded = path is null ? null : WeekPlans.LoadPlan(path);
-            if (path is null || loaded is null)
-            {
-                return null;
-            }
-
-            return await new WeekResolver(root, developDir, jobs).ResolvePlan(loaded, path);
+            return (await Resolve(week, new WeekReads(CancellationToken.None, OnRead), null))?.Plan;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -204,19 +222,34 @@ public sealed partial class WeekPlanReader
     }
 
     /// <summary>The whole answer for <paramref name="week"/> (<c>null</c>: the current week on
-    /// <paramref name="today"/>). Never throws: a malformed week is <c>400</c> <see cref="InvalidBody"/>, a week
-    /// that is not listed <c>404</c> <see cref="NoPlanBody"/>, and any failure <c>502</c>
-    /// <see cref="FailedBody"/>.</summary>
-    public async Task<WeekAnswer> Answer(string? week, DateOnly today)
+    /// <paramref name="today"/>). A malformed week is <c>400</c> <see cref="InvalidBody"/> before anything is read
+    /// (whatever the token), a week that is not listed <c>404</c> <see cref="NoPlanBody"/>, and any failure
+    /// <c>502</c> <see cref="FailedBody"/>. The token is checked before each file read, folder listing and git run;
+    /// once it is cancelled the next one throws <see cref="OperationCanceledException"/>, the only exception this
+    /// method throws.</summary>
+    public Task<WeekAnswer> Answer(string? week, DateOnly today, CancellationToken cancellationToken = default)
+    {
+        return Answer(week, today, null, cancellationToken);
+    }
+
+    /// <summary><see cref="Answer(string, DateOnly, CancellationToken)"/> over one <paramref name="github"/>
+    /// snapshot (a host's <c>GithubBacklogReader.Snapshot()</c>): a ref into a GitHub backlog resolves from its items,
+    /// and nothing else of GitHub is read (no process runs). When the plan resolved but a GitHub backlog it reads is
+    /// loading or failed, the answer is <c>502</c> <see cref="LoadingBody"/> or, when one failed,
+    /// <see cref="GithubFailedBody"/>; any other failure stays <see cref="FailedBody"/>. A <c>null</c> snapshot is
+    /// the answer without one.</summary>
+    public async Task<WeekAnswer> Answer(
+        string? week, DateOnly today, GithubBacklogs? github, CancellationToken cancellationToken = default)
     {
         if (week is not null && !IsWeek(week))
         {
             return Error(StatusCodes.Status400BadRequest, InvalidBody);
         }
 
+        WeekReads reads = new(cancellationToken, OnRead);
         try
         {
-            IReadOnlyList<WeekEntry>? weeks = ListWeeks(today);
+            IReadOnlyList<WeekEntry>? weeks = ListWeeks(today, reads);
             if (weeks is null)
             {
                 return Failed();
@@ -232,13 +265,23 @@ public sealed partial class WeekPlanReader
                     : Error(StatusCodes.Status404NotFound, NoPlanBody);
             }
 
-            JsonObject? resolved = await ResolveJson(shown);
-            WeekPlan? plan = resolved is null ? null : ReadPlan(resolved.ToJsonString());
-            return plan is null
-                ? Failed()
-                : new WeekAnswer(StatusCodes.Status200OK, null, new WeekResponse(weeks, shown, plan));
+            (JsonObject Plan, string? GithubNotReady)? resolved = await Resolve(shown, reads, github);
+            WeekPlan? plan = resolved is null ? null : ReadPlan(resolved.Value.Plan.ToJsonString());
+            if (plan is null)
+            {
+                return Failed();
+            }
+
+            // The plan resolved, so a GitHub backlog that is not ready was the only failure: its fixed reason.
+            return resolved!.Value.GithubNotReady switch
+            {
+                null => new WeekAnswer(StatusCodes.Status200OK, null, new WeekResponse(weeks, shown, plan)),
+                GithubBacklog.FailedReason => Error(StatusCodes.Status502BadGateway, GithubFailedBody),
+                _ => Error(StatusCodes.Status502BadGateway, LoadingBody),
+            };
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not OutOfMemoryException
+            && !(exception is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             return Failed();
         }
@@ -275,6 +318,25 @@ public sealed partial class WeekPlanReader
 
         week = only.Value[0];
         return true;
+    }
+
+    /// <summary>The week's resolved plan over the <paramref name="github"/> snapshot (or none) with the resolver's
+    /// <see cref="WeekResolver.GithubNotReady"/>, <c>null</c> for a malformed, missing or doubled week or a plan that
+    /// breaks the rules; any other failure, a cancelled token's <see cref="OperationCanceledException"/> included,
+    /// throws.</summary>
+    internal async Task<(JsonObject Plan, string? GithubNotReady)?> Resolve(
+        string week, WeekReads reads, GithubBacklogs? github)
+    {
+        string? path = IsWeek(week) ? WeekPlans.WeekPlan(plansFolder, week, reads) : null;
+        JsonObject? loaded = path is null ? null : WeekPlans.LoadPlan(path, reads);
+        if (path is null || loaded is null)
+        {
+            return null;
+        }
+
+        WeekResolver resolver = new(root, developDir, jobs, reads, github);
+        JsonObject resolved = await resolver.ResolvePlan(loaded, path);
+        return (resolved, resolver.GithubNotReady);
     }
 
     private static WeekAnswer Error(int status, string body)

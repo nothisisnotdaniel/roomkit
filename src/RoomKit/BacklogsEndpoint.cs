@@ -63,7 +63,7 @@ public static class BacklogsEndpoint
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
             FactoryRoot root, BacklogWorktree worktree, FactoryBacklog factory, ClaimWatcher claims,
-            GithubBacklogWatcher github, HttpContext context) =>
+            GithubBacklogWatcher github, EstimateCache estimates, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
@@ -77,8 +77,32 @@ public static class BacklogsEndpoint
                 await BacklogSource.ForAll(projects, worktree, githubBacklogs),
                 factorySource,
                 githubBacklogs);
-            return Results.Json(WithClaims(response, claims, root));
+            response = WithClaims(response, claims, root);
+            return Results.Json(estimates.IsOn ? WithEstimates(response, estimates.For(githubBacklogs), githubBacklogs) : response);
         });
+    }
+
+    /// <summary>Adds the <see cref="BacklogEntry.Estimate"/> of every numbered open and approval entry
+    /// (<c>[ ]</c> and <c>[?]</c>, as <c>job.py estimate</c>) from <paramref name="estimate"/> (project, story
+    /// link); a GitHub backlog's link is the item's <c>backlog/&lt;nnn&gt;-&lt;slug&gt;.md</c>. Other entries keep
+    /// <c>null</c>.</summary>
+    internal static BacklogsResponse WithEstimates(
+        BacklogsResponse response, Func<string, string, BacklogEstimate?> estimate, GithubBacklogs github)
+    {
+        List<ProjectBacklog> projects = [];
+        foreach (ProjectBacklog project in response.Projects)
+        {
+            bool fromGithub = github.IsGithub(project.Name);
+            BacklogEntry With(BacklogEntry entry)
+            {
+                string? link = entry.Number is null ? null : fromGithub ? EstimateReader.StoryLink(entry) : entry.Story;
+                return link is null ? entry : entry with { Estimate = estimate(project.Name, link) };
+            }
+
+            projects.Add(project with { Open = [.. project.Open.Select(With)], Approval = [.. project.Approval.Select(With)] });
+        }
+
+        return new BacklogsResponse(projects);
     }
 
     /// <summary>Adds each project's claims from the watcher's memory (never git): only claims on an item that has a
@@ -192,16 +216,27 @@ public static class BacklogsEndpoint
     }
 
     /// <summary>Marks an entry waiting when any of its dependencies is not met (<see cref="BacklogWaiting"/>), and
-    /// fills in its category from its story, read once through <see cref="StoryReader"/> from the source folder (a
-    /// GitHub entry, <paramref name="fromJson"/>, keeps the category of its JSON).</summary>
+    /// fills in its category and severity from its story, read once through <see cref="StoryReader"/> from the source
+    /// folder (a GitHub entry, <paramref name="fromJson"/>, keeps the category and severity of its JSON).</summary>
     private static List<BacklogEntry> WithWaiting(
         IReadOnlyList<BacklogEntry> entries, ProjectFolder project, BacklogWaiting waiting, bool fromJson)
     {
         return entries
-            .Select(entry => entry with
+            .Select(entry =>
             {
-                Waiting = waiting.IsWaiting(entry, project.Name),
-                Category = fromJson ? entry.Category : CategoryOf(project, entry),
+                bool isWaiting = waiting.IsWaiting(entry, project.Name);
+                if (fromJson)
+                {
+                    return entry with { Waiting = isWaiting };
+                }
+
+                string? story = StoryOf(project, entry);
+                return entry with
+                {
+                    Waiting = isWaiting,
+                    Category = StoryCategory.Parse(story),
+                    Severity = StorySeverity.Parse(story),
+                };
             })
             .ToList();
     }
@@ -210,6 +245,12 @@ public static class BacklogsEndpoint
     /// read.</summary>
     public static string? CategoryOf(ProjectFolder project, BacklogEntry entry)
     {
-        return entry.Number is null || entry.Story is null ? null : StoryCategory.Parse(StoryReader.Read(project, entry));
+        return StoryCategory.Parse(StoryOf(project, entry));
+    }
+
+    /// <summary>A numbered line's story text, or <c>null</c> for any other line or a story that can't be read.</summary>
+    private static string? StoryOf(ProjectFolder project, BacklogEntry entry)
+    {
+        return entry.Number is null || entry.Story is null ? null : StoryReader.Read(project, entry);
     }
 }

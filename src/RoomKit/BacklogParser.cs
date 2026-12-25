@@ -29,7 +29,17 @@ public sealed record BacklogEntry(
     /// without one or when the story can't be read.</summary>
     public string? Category { get; init; }
 
+    /// <summary>A security story's severity (<c>low</c>, <c>medium</c>, <c>high</c> or <c>critical</c>, read with
+    /// <c>job.py</c>'s rule), filled in by the backlogs endpoint; <c>null</c> for any other item, without a valid
+    /// level or when the story can't be read.</summary>
+    public string? Severity { get; init; }
+
     public int Line { get; init; }
+
+    /// <summary>The item's runtime and token estimate (<see cref="BacklogEstimate"/>), filled in by the backlogs
+    /// endpoint for numbered open and approval items when <see cref="FactoryModule.EstimateStateFile"/> is set;
+    /// <c>null</c> otherwise and when no past job exists. Derived, so it is left out of equality.</summary>
+    public BacklogEstimate? Estimate { get; init; }
 
     [JsonIgnore]
     public bool IsDone => Mark == "x";
@@ -44,6 +54,7 @@ public sealed record BacklogEntry(
             && Story == other.Story
             && Waiting == other.Waiting
             && Category == other.Category
+            && Severity == other.Severity
             && After.SequenceEqual(other.After);
     }
 
