@@ -16,7 +16,8 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
   `TempTokenFolder`) or a repo copy (`RepoCopy`), each in its own temp folder deleted on dispose. Work in another
   process (`dotnet pack`, `/bin/sh`, PowerShell) is awaited for its exit with a named, bounded timeout, never with
   a delay. The login check tests are skipped on Windows or without `jq`; `CiChangesScriptTests` is skipped on
-  Windows or without `python3` on PATH.
+  Windows or without `python3` on PATH. `ModuleSetup` sets `DOTNET_USE_POLLING_FILE_WATCHER=1` for the test
+  process, so that no test host waits on fseventsd.
 - **Layout:**
   - `RoomKit.slnx`, `Directory.Build.props` (nullable, implicit usings, code style in build), `.editorconfig`,
     `.gitattributes` (LF everywhere), `.gitignore` (`bin/`, `obj/`).

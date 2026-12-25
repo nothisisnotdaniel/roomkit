@@ -64,6 +64,8 @@ Every RoomKit app gets the core, with no factory root, job format or git:
   It is logged at most once per built app (concurrent refusals too), never when a tailnet name is set, and never
   holds the refused `Host` value. The refusal itself does not change.
 - The static files `app.css`, `sw.js`, `token.js` and `push.js`, and the app's own `wwwroot`.
+- The app reads its configuration (`appsettings*.json`, arguments, environment) once at startup and does not watch
+  config files for changes; no argument turns config reload on.
 - The `version` and `token` commands, `/health`, `/api/version`, the update check with `/api/update` and
   `/api/update/settings`, and push (`/api/push`, subscribe, unsubscribe, settings, test).
 - `GET /api/update` always has a `lastCheck` key: the time of the updater's last check from its `last-check` stamp
