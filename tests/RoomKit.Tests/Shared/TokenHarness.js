@@ -16,6 +16,42 @@ const source = fs.readFileSync(path.join(scenario.wwwroot, "token.js"), "utf8");
 const tokenKey = "roomkit-test-token";
 const tokens = ["t0", "t1", "t2", "t3", "first", "second"];
 
+// The column-0 let/const declarations of token.js, in source order. Top-level let/const bindings of a classic script
+// are not properties of the context, so leaks() reads them by name. A declaration whose name the scan cannot read
+// (for example a destructuring pattern) gets a placeholder name, so the check in TokenScriptTests fails closed.
+const lexicalNames = (() => {
+  const names = [];
+  const lines = source.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/^class\b/.test(lines[index])) {
+      names.push("<unreadable class, line " + (index + 1) + ">");
+      continue;
+    }
+    const declaration = /^(?:let|const)\b(.*)$/.exec(lines[index]);
+    if (declaration === null) {
+      continue;
+    }
+    const name = /^\s+([A-Za-z_$][\w$]*)\s*=[^,]*$/.exec(declaration[1]);
+    names.push(name !== null ? name[1] : "<unreadable line " + (index + 1) + ">");
+  }
+  return names;
+})();
+
+// The text of a value that a token could be in: the string itself or an object's JSON.
+function valueText(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value !== null && typeof value === "object") {
+    try {
+      return JSON.stringify(value) || "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 function fakeElement(id) {
   const item = {
     id: id,
@@ -143,8 +179,8 @@ function load(mode) {
   return { context, before, run, calls, writes, requests, answers, elements, localStorage };
 }
 
-// AC-8: every new global is a function token.js declares, no global holds a token, and nothing but localStorage's
-// token key was written.
+// AC-8: every new global is a function token.js declares, no global and no top-level let/const holds a token, and
+// nothing but localStorage's token key was written.
 function leaks(page) {
   const found = [];
   const newGlobals = [];
@@ -154,23 +190,42 @@ function leaks(page) {
     }
     const value = page.context[name];
     newGlobals.push({ name: name, type: typeof value });
-    let text = "";
-    if (typeof value === "string") {
-      text = value;
-    } else if (value !== null && typeof value === "object") {
-      try {
-        text = JSON.stringify(value) || "";
-      } catch {
-        text = "";
-      }
-    }
+    const text = valueText(value);
     if (tokens.some((token) => text.includes(token))) {
       found.push(name);
     }
   }
+  const lexicals = [];
+  const lexicalsWithToken = [];
+  for (const name of lexicalNames) {
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+      lexicals.push({ name: name, type: "unreadable" });
+      continue;
+    }
+    let value;
+    try {
+      value = page.run(name);
+    } catch {
+      lexicals.push({ name: name, type: "unreadable" });
+      continue;
+    }
+    lexicals.push({ name: name, type: typeof value });
+    const text = valueText(value);
+    if (tokens.some((token) => text.includes(token))) {
+      lexicalsWithToken.push(name);
+    }
+  }
   const otherStorage = page.calls.filter((call) => call.key !== tokenKey);
   const urls = page.requests.filter((request) => tokens.some((token) => request.url.includes(token)));
-  return { newGlobals: newGlobals, globalsWithToken: found, writes: page.writes, otherKeys: otherStorage, urls: urls };
+  return {
+    newGlobals: newGlobals,
+    globalsWithToken: found,
+    lexicals: lexicals,
+    lexicalsWithToken: lexicalsWithToken,
+    writes: page.writes,
+    otherKeys: otherStorage,
+    urls: urls,
+  };
 }
 
 (async () => {
