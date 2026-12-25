@@ -536,7 +536,7 @@ function Read-LimitedText($Stream, $Limit, [switch]$DetectEncoding) {
 function Get-ResponseText([uri]$Uri, $Limit, $TimeoutMs) {
     $response = Open-WebResponse $Uri $TimeoutMs
     try {
-        if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $Limit) { throw 'Invalid response. Check the network and run the install again.' }
+        if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $Limit) { throw 'Invalid response. Check the network and try again.' }
         return Read-LimitedText $response.GetResponseStream() $Limit
     } finally { $response.Dispose() }
 }
@@ -551,7 +551,7 @@ function Get-LatestTag($Channel) {
     $best = $null
     for ($page = 1; $page -le 10; $page++) {
         $releases = @(Get-ReleasePage $page | ForEach-Object { $_ })
-        if ($releases.Count -gt 100) { throw 'Invalid release page size. Wait a few minutes and try again.' }
+        if ($releases.Count -gt 100) { throw 'Invalid release page size. Ask the person who runs the room for help.' }
         foreach ($release in $releases) {
             $tag = $release.tag_name
             if ($release.draft -or $tag -isnot [string] -or $tag.Length -gt 129 -or $tag -cnotmatch $TagPattern) { continue }
@@ -562,7 +562,7 @@ function Get-LatestTag($Channel) {
         }
         if ($releases.Count -lt 100) { return $best }
     }
-    throw 'Release list exceeds the scan limit. Wait a few minutes and try again.'
+    throw 'Release list exceeds the scan limit. Ask the person who runs the room for help.'
 }
 
 # All asset names come from the configured repository and a validated tag. Follow only HTTPS
@@ -573,27 +573,27 @@ function Save-ReleaseAsset([uri]$Uri, $Path, [long]$Limit) {
         if ($Uri.Scheme -ne 'https' -or $Uri.Port -ne 443 -or $Uri.UserInfo -or
             ($Uri.Host -eq 'github.com' -and $Uri.AbsolutePath -cne $repositoryPath) -or
             $Uri.Host -notin 'github.com','release-assets.githubusercontent.com','objects.githubusercontent.com') {
-            throw [IO.InvalidDataException]::new('Unexpected release URL. Wait a few minutes and try again.')
+            throw [IO.InvalidDataException]::new('Unexpected release URL. Ask the person who runs the room for help.')
         }
         $response = Open-WebResponse $Uri 30000
         try {
             if ([int]$response.StatusCode -in 301,302,303,307,308) {
                 $next = $null
                 if (!$response.Headers['Location'] -or ![uri]::TryCreate($Uri, $response.Headers['Location'], [ref]$next)) {
-                    throw [IO.InvalidDataException]::new('Invalid release redirect. Wait a few minutes and try again.')
+                    throw [IO.InvalidDataException]::new('Invalid release redirect. Ask the person who runs the room for help.')
                 }
                 $Uri = $next
                 continue
             }
-            if ([int]$response.StatusCode -ne 200) { throw 'Download failed. Check the network and run the install again.' }
-            if ($response.ContentLength -gt $Limit) { throw [IO.InvalidDataException]::new('Download exceeds limit. Wait a few minutes and try again.') }
+            if ([int]$response.StatusCode -ne 200) { throw 'Download failed. Check the network and try again.' }
+            if ($response.ContentLength -gt $Limit) { throw [IO.InvalidDataException]::new('Download exceeds limit. Ask the person who runs the room for help.') }
             $output = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
             try { Copy-LimitedStream $response.GetResponseStream() $output $Limit }
             finally { $output.Dispose() }
             return
         } finally { $response.Dispose() }
     }
-    throw [IO.InvalidDataException]::new('Too many release redirects. Wait a few minutes and try again.')
+    throw [IO.InvalidDataException]::new('Too many release redirects. Ask the person who runs the room for help.')
 }
 
 function Copy-LimitedStream($Source, $Destination, [long]$Limit) {
@@ -601,25 +601,25 @@ function Copy-LimitedStream($Source, $Destination, [long]$Limit) {
     [long]$count = 0
     while (($read = $Source.Read($buffer, 0, [int][Math]::Min($buffer.Length, $Limit - $count + 1))) -gt 0) {
         $count += $read
-        if ($count -gt $Limit) { throw [IO.InvalidDataException]::new('Content exceeds limit. Wait a few minutes and try again.') }
+        if ($count -gt $Limit) { throw [IO.InvalidDataException]::new('Content exceeds limit. Ask the person who runs the room for help.') }
         $Destination.Write($buffer, 0, $read)
     }
 }
 
 function Expand-VerifiedZip($Zip, $Manifest, $Name, $Destination) {
     if ([IO.FileInfo]::new($Manifest).Length -gt 4KB -or [IO.FileInfo]::new($Zip).Length -gt 200MB) {
-        throw 'Release exceeds download limit. Wait a few minutes and try again.'
+        throw 'Release exceeds download limit. Ask the person who runs the room for help.'
     }
     $pattern = '\A(\S+)[ \t]+\*?' + [regex]::Escape($Name) + '\z'
     $digests = @([IO.File]::ReadAllLines($Manifest) | ForEach-Object {
         if ($_ -cmatch $pattern) { $Matches[1] }
     })
-    if ($digests.Count -ne 1 -or $digests[0] -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'ZIP digest refused. Wait a few minutes and try again.' }
+    if ($digests.Count -ne 1 -or $digests[0] -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'ZIP digest refused. Ask the person who runs the room for help.' }
     $sha = [Security.Cryptography.SHA256]::Create()
     $stream = [IO.File]::OpenRead($Zip)
     try {
         $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
-        if ($actual -ne $digests[0]) { throw 'ZIP digest refused. Wait a few minutes and try again.' }
+        if ($actual -ne $digests[0]) { throw 'ZIP digest refused. Ask the person who runs the room for help.' }
         Initialize-ZipReader
         [RoomKit.ReleaseZip]::CheckDirectory($stream)
         Add-Type -AssemblyName System.IO.Compression
@@ -669,7 +669,7 @@ function Expand-VerifiedZip($Zip, $Manifest, $Name, $Destination) {
 }
 
 function Get-ReleaseFiles($Tag, $Work) {
-    if ($Tag.Length -gt 129 -or $Tag -cnotmatch $TagPattern) { throw 'Invalid release tag. Wait a few minutes and try again.' }
+    if ($Tag.Length -gt 129 -or $Tag -cnotmatch $TagPattern) { throw 'Invalid release tag. Ask the person who runs the room for help.' }
     $name = "$ZipPrefix-$($Tag.Substring(1))-win-x64.zip"
     $base = "https://github.com/$Repository/releases/download/$Tag"
     $manifest = Join-Path $Work 'SHA256SUMS'
@@ -677,7 +677,7 @@ function Get-ReleaseFiles($Tag, $Work) {
     Save-ReleaseAsset "$base/SHA256SUMS" $manifest 4KB
     Save-ReleaseAsset "$base/$name" $zip 200MB
     try { Expand-VerifiedZip $zip $manifest $name (Join-Path $Work 'new') }
-    catch { throw [IO.InvalidDataException]::new('Release verification failed. Wait a few minutes and try again.', $_.Exception) }
+    catch { throw [IO.InvalidDataException]::new('Release verification failed. Ask the person who runs the room for help.', $_.Exception) }
 }
 
 function Get-RoomTask($Name) {
