@@ -19,8 +19,8 @@
     <Using Include="RoomKit" />
   </ItemGroup>
 
-  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests, TokenScriptTests, HostRefusedScriptTests and
-       SearchScriptTests run these harnesses with node. -->
+  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests, TokenScriptTests, HostRefusedScriptTests,
+       SearchScriptTests and SearchProjectScriptTests run these harnesses with node. -->
   <ItemGroup>
     <None Update="Shared\HostHooksHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\BadgeHarness.js" CopyToOutputDirectory="PreserveNewest" />
@@ -28,6 +28,7 @@
     <None Update="Shared\TokenHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\HostRefusedHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\SearchHarness.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Shared\SearchProjectHarness.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The weekly plan parity cases (WeekCases/README.md), read by WeekParityTests from the output folder. They are
@@ -36,6 +37,14 @@
     <Content Remove="WeekCases/**" />
     <None Remove="WeekCases/**" />
     <None Include="WeekCases/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The estimate parity cases (EstimateCases/README.md), read by EstimateParityTests from the output folder, the
+       same way. -->
+  <ItemGroup>
+    <Content Remove="EstimateCases/**" />
+    <None Remove="EstimateCases/**" />
+    <None Include="EstimateCases/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

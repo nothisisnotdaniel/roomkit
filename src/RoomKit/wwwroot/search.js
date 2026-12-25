@@ -25,6 +25,7 @@ const SearchTexts = {
   showing: "Showing ",
   of: " of ",
   failed: "Can't search right now.",
+  stale: "Results may be out of date.",
   unreadable: ": backlog can't be read.",
   foundInStory: "Found in story",
 };
@@ -206,7 +207,9 @@ function searchUrl(text, mark, project, category) {
 // One request for the current field, filters and passed project. With an empty field and no mark or category
 // nothing is sent and the backlog shows, whatever project was passed. A newer request (or the hint) makes an older
 // answer count for nothing. Searching… is shown only for a change the user made (progress), not for a live re-run.
-// Returns false when it failed.
+// A failed run the user started shows the fixed error in place of the results; a failed live re-run keeps the
+// results and shows the fixed stale note in the status line, which the next good run clears. Returns false when it
+// failed.
 async function runSearch(progress) {
   searchRequest += 1;
   const request = searchRequest;
@@ -235,10 +238,13 @@ async function runSearch(progress) {
       throw new Error("data");
     }
   } catch {
-    // A failed live re-run keeps the results shown; live.js tries again on its next check.
+    // Only the newest request speaks. A failed live re-run keeps the results shown and notes they may be out of date;
+    // live.js tries again on its next check.
     if (request === searchRequest && progress) {
       showSearchStatus("");
       showSearchResults([element("p", "error", SearchTexts.failed)]);
+    } else if (request === searchRequest) {
+      showSearchStatus(SearchTexts.stale);
     }
     return false;
   }

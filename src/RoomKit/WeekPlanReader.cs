@@ -80,7 +80,9 @@ public sealed record WeekJobFiles(string JobsFolder, string StateFile)
         return value;
     }
 
-    private static string CheckName(string value, string name)
+    /// <summary>The value when it is one plain file or folder name, else <see cref="ArgumentException"/> naming
+    /// <paramref name="name"/>.</summary>
+    internal static string CheckName(string value, string name)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Length == 0 || value is "." or ".." || value.AsSpan().IndexOfAny("/\\:\0") >= 0

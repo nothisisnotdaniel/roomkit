@@ -1,25 +1,118 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 
 namespace RoomKit.Tests;
 
-/// <summary>The search box of <c>search.js</c> without a project select of its own (job 886 AC-2, AC-3, AC-10,
-/// AC-11): the form has only the field and the Mark and Category selects, <c>setRoomKitSearchProject</c> sets the
-/// project the next requests send (kept when called before the view is built; <c>""</c>, <c>null</c> and
-/// <c>undefined</c> mean all projects, any other value changes nothing), a passed project alone sends nothing, and
-/// <c>focusSearch()</c> after <c>showSearch()</c> focuses <c>#search-field</c> (the old <c>#search</c> link). Runs
-/// <c>Shared/SearchHarness.js</c> with <c>node</c>: it loads the real <c>search.js</c> into a <c>node:vm</c> context
-/// with a stub document and a scripted <c>authFetch</c> that records the URLs, and awaits the promise each step
+/// <summary>The stale note of the backlog search in <c>search.js</c> (job 884): a failed live re-run
+/// (<c>refreshSearch</c>) keeps the shown results and shows the fixed <c>Results may be out of date.</c> in the status
+/// line, a good run clears it, an overtaken re-run shows nothing, and a failed run the user started shows only the
+/// fixed error as before. Runs <c>Shared/SearchHarness.js</c> with <c>node</c>: it loads the real <c>search.js</c> into
+/// a <c>node:vm</c> context with a stub document and a scripted <c>authFetch</c>, and awaits the promise each run
 /// returns, never a timer. The harness is copied into this test's own temp folder (deleted on dispose) and node must
 /// exit within <see cref="NodeExitTimeout"/>.</summary>
 public sealed class SearchScriptTests : IDisposable
 {
+    private const string Stale = "Results may be out of date.";
+    private const string Failed = "Can't search right now.";
+
     private static readonly TimeSpan NodeExitTimeout = TimeSpan.FromSeconds(60);
 
     private readonly string folder =
         Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "roomkit-search-" + Guid.NewGuid().ToString("N"))).FullName;
+
+    [Theory]
+    [InlineData("live_status400")]
+    [InlineData("live_thrown")]
+    [InlineData("live_badShape")]
+    public void FailedLiveRerun_KeepsTheResults_AndShowsTheNote(string name)
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+        JsonElement run = root.GetProperty(name);
+
+        Assert.Equal(Stale, root.GetProperty("texts").GetProperty("stale").GetString());
+        Assert.False(run.GetProperty("returned").GetBoolean());
+        Assert.Equal(Stale, run.GetProperty("status").GetString());
+        Assert.False(run.GetProperty("statusHidden").GetBoolean());
+        Assert.True(run.GetProperty("sameNodes").GetBoolean());
+        Assert.Equal(ResultItems(root.GetProperty("good")), ResultItems(run));
+        Assert.Equal(2, ResultItems(run).Length);
+    }
+
+    [Fact]
+    public void OvertakenLiveRerun_ShowsNoNote_AndKeepsTheNewerResults()
+    {
+        using JsonDocument result = Run();
+        JsonElement run = result.RootElement.GetProperty("overtaken");
+
+        Assert.Equal("", run.GetProperty("status").GetString());
+        Assert.True(run.GetProperty("statusHidden").GetBoolean());
+        Assert.True(run.GetProperty("sameNodes").GetBoolean());
+        Assert.Equal(["#1 Item 1"], ResultItems(run));
+    }
+
+    [Fact]
+    public void GoodLiveRerun_ClearsTheNote()
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+
+        Assert.Equal(Stale, root.GetProperty("noteBeforeLive").GetProperty("status").GetString());
+        JsonElement run = root.GetProperty("goodLive");
+        Assert.True(run.GetProperty("returned").GetBoolean());
+        Assert.Equal("", run.GetProperty("status").GetString());
+        Assert.True(run.GetProperty("statusHidden").GetBoolean());
+        Assert.Equal(["#1 Item 1", "#2 Item 2"], ResultItems(run));
+    }
+
+    [Fact]
+    public void GoodUserRun_ClearsTheNote_AndShowsTheCount()
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+
+        Assert.Equal(Stale, root.GetProperty("noteBeforeUser").GetProperty("status").GetString());
+        JsonElement run = root.GetProperty("goodUser");
+        Assert.Equal("Showing 2 of 5.", run.GetProperty("status").GetString());
+        Assert.False(run.GetProperty("statusHidden").GetBoolean());
+        Assert.Equal(["#1 Item 1", "#2 Item 2"], ResultItems(run));
+    }
+
+    [Theory]
+    [InlineData("userFailNoNote")]
+    [InlineData("userFailAfterNote")]
+    public void FailedUserRun_ShowsOnlyTheFixedError_AsBefore(string name)
+    {
+        using JsonDocument result = Run();
+        JsonElement root = result.RootElement;
+
+        Assert.Equal(Stale, root.GetProperty("noteBeforeUserFail").GetProperty("status").GetString());
+        JsonElement run = root.GetProperty(name);
+        Assert.False(run.GetProperty("returned").GetBoolean());
+        Assert.Equal("", run.GetProperty("status").GetString());
+        Assert.True(run.GetProperty("statusHidden").GetBoolean());
+        JsonElement node = run.GetProperty("results").EnumerateArray().Single();
+        Assert.Equal("p", node.GetProperty("tag").GetString());
+        Assert.Equal("error", node.GetProperty("className").GetString());
+        Assert.Equal(Failed, node.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Note_NamesNoToolOrSyntax_AndNoServerTextIsShown()
+    {
+        using JsonDocument result = Run();
+        string all = result.RootElement.GetRawText();
+
+        foreach (string part in new[] { "/", "#", "(", ")", ".js", ".py", "`", "api" })
+        {
+            Assert.DoesNotContain(part, Stale, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("server text", all, StringComparison.Ordinal);
+        Assert.DoesNotContain("invalid", all, StringComparison.Ordinal);
+        Assert.Equal(0, result.RootElement.GetProperty("leftAnswers").GetInt32());
+    }
 
     public void Dispose()
     {
@@ -29,107 +122,25 @@ public sealed class SearchScriptTests : IDisposable
         }
     }
 
-    [Fact]
-    public void Form_HasOnlyTheFieldAndTheMarkAndCategorySelects()
+    /// <summary>The head texts (number and title) of the items in the run's result list, or none when it shows no list.</summary>
+    private static string[] ResultItems(JsonElement run)
     {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        Assert.Equal(
-            ["backlog-search", "search-field", "search-mark", "search-category", "search-status", "search-results"],
-            Strings(root.GetProperty("ids")));
-        Assert.Equal(["search-mark", "search-category"], Strings(root.GetProperty("selects")));
-        Assert.Equal(["Search backlogs", "Mark", "Category"], Strings(root.GetProperty("labels")));
-        Assert.DoesNotContain("search-project", Strings(root.GetProperty("ids")));
-        Assert.Empty(Urls(root.GetProperty("built")));
-    }
-
-    [Fact]
-    public void FocusSearch_AfterShowSearch_FocusesTheField()
-    {
-        using JsonDocument result = Run();
-
-        Assert.Equal("search-field", result.RootElement.GetProperty("focused").GetString());
-    }
-
-    [Fact]
-    public void PassedProject_IsKeptFromBeforeTheBuild_AndSentWithTheNextQuery()
-    {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        Assert.True(root.GetProperty("beforeBuild").GetBoolean());
-        JsonElement typed = root.GetProperty("typed");
-        Assert.Equal(["/api/search?q=zebra&project=Alpha"], Urls(typed));
-        Assert.Equal("Searching…", typed.GetProperty("requests")[0].GetProperty("status").GetString());
-        Assert.True(typed.GetProperty("searching").GetBoolean());
-    }
-
-    [Fact]
-    public void PassedProject_SearchesAgainAtOnce_AndEmptyNullOrUndefinedMeanAllProjects()
-    {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        Assert.Equal(["/api/search?q=zebra"], Urls(root.GetProperty("allProjects")));
-        Assert.Equal(["/api/search?q=zebra&project=factory"], Urls(root.GetProperty("factory")));
-        Assert.Equal(["/api/search?q=zebra"], Urls(root.GetProperty("nullProject")));
-        Assert.Equal(["/api/search?q=zebra"], Urls(root.GetProperty("undefinedProject")));
-        Assert.Equal(["/api/search?q=zebra&project=A%20b%26c"], Urls(root.GetProperty("encoded")));
-        foreach (string name in new[] { "allProjects", "factory", "nullProject", "undefinedProject", "encoded" })
+        JsonElement[] nodes = [.. run.GetProperty("results").EnumerateArray()];
+        JsonElement? list = nodes.Cast<JsonElement?>().FirstOrDefault(
+            node => string.Equals(node!.Value.GetProperty("tag").GetString(), "ul", StringComparison.Ordinal));
+        if (list is null)
         {
-            JsonElement step = root.GetProperty(name);
-            Assert.Equal("Searching…", step.GetProperty("requests")[0].GetProperty("status").GetString());
-            Assert.True(step.GetProperty("returned").GetBoolean());
+            return [];
         }
+
+        return [.. list.Value.GetProperty("children").EnumerateArray().Select(row => row.GetProperty("children")
+            .EnumerateArray()
+            .Single(child => (child.GetProperty("className").GetString() ?? "").Contains("search-head", StringComparison.Ordinal))
+            .GetProperty("text").GetString()!)];
     }
 
-    [Fact]
-    public void OtherValues_ChangeNothing()
-    {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        JsonElement[] ignored = [.. root.GetProperty("ignored").EnumerateArray()];
-        Assert.Equal(6, ignored.Length);
-        Assert.All(ignored, step => Assert.Empty(Urls(step)));
-        Assert.Equal(["/api/search?q=zebra&project=Gamma"], Urls(root.GetProperty("afterIgnored")));
-    }
-
-    [Fact]
-    public void PassedProjectAlone_IsNoQuery_TheBacklogShows()
-    {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        foreach (string name in new[] { "projectAlone", "cleared", "clearedProject" })
-        {
-            JsonElement step = root.GetProperty(name);
-            Assert.Empty(Urls(step));
-            Assert.False(step.GetProperty("searching").GetBoolean());
-        }
-    }
-
-    [Fact]
-    public void MarkOrCategoryAlone_IsAQuery_WithThePassedProject()
-    {
-        using JsonDocument result = Run();
-        JsonElement root = result.RootElement;
-
-        Assert.Equal(["/api/search?q=&mark=open&project=Gamma"], Urls(root.GetProperty("markOnly")));
-        Assert.Equal(["/api/search?q=&project=Delta&category=bug"], Urls(root.GetProperty("categoryOnly")));
-    }
-
-    private static string[] Strings(JsonElement array)
-    {
-        return [.. array.EnumerateArray().Select(item => item.GetString()!)];
-    }
-
-    private static string[] Urls(JsonElement step)
-    {
-        return [.. step.GetProperty("requests").EnumerateArray().Select(request => request.GetProperty("url").GetString()!)];
-    }
-
+    /// <summary>Copies the harness into the temp folder, writes the scenario next to it, runs node and returns the
+    /// JSON it printed; fails the test when node is missing, does not exit in time or fails.</summary>
     private JsonDocument Run()
     {
         string harness = Path.Combine(folder, "SearchHarness.js");
@@ -143,9 +154,6 @@ public sealed class SearchScriptTests : IDisposable
             WorkingDirectory = folder,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            // node writes UTF-8 ("Searching…"); without this Windows decodes it with its console code page.
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
         };
         start.ArgumentList.Add(harness);
@@ -172,12 +180,9 @@ public sealed class SearchScriptTests : IDisposable
                 Assert.Fail("the search harness did not exit within " + NodeExitTimeout);
             }
 
-            // The output is read with the same bound, so a pipe a child keeps open can't hang the test.
-            if (!Task.WaitAll([output, errors], NodeExitTimeout))
-            {
-                Assert.Fail("the search harness output was not read within " + NodeExitTimeout);
-            }
-
+            process.WaitForExit();
+            Assert.True(output.Wait(NodeExitTimeout) && errors.Wait(NodeExitTimeout),
+                "the search harness output was not read within " + NodeExitTimeout);
             Assert.True(process.ExitCode == 0, "the search harness failed: " + errors.Result);
             return JsonDocument.Parse(output.Result);
         }

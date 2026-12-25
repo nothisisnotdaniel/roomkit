@@ -1,0 +1,2 @@
+# The cases keep their bytes: a CRLF story and a BOM state file test the decoding.
+* -text

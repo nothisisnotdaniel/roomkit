@@ -95,6 +95,12 @@ public sealed class RepoDocsTests
         Assert.Contains("SetPushBadge", section, StringComparison.Ordinal);
         Assert.Contains("Push badge failed; sent without a badge", section, StringComparison.Ordinal);
         Assert.Contains("Push badge timed out; sent without a badge", section, StringComparison.Ordinal);
+        string flat = Flat(section);
+        Assert.Contains(
+            "With the factory module and no app source, the module sets its default badge after the app's hook: every push carries the blocked-job count",
+            flat, StringComparison.Ordinal);
+        Assert.Contains("`IJobFormat.BlockedStages`", flat, StringComparison.Ordinal);
+        Assert.Contains("An app's own `SetPushBadge` wins", flat, StringComparison.Ordinal);
     }
 
     [Fact]

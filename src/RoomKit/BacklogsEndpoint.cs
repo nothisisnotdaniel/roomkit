@@ -63,7 +63,7 @@ public static class BacklogsEndpoint
     {
         app.MapMethods(Route, [HttpMethods.Get, HttpMethods.Head], async (
             FactoryRoot root, BacklogWorktree worktree, FactoryBacklog factory, ClaimWatcher claims,
-            GithubBacklogWatcher github, HttpContext context) =>
+            GithubBacklogWatcher github, EstimateCache estimates, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IReadOnlyList<ProjectFolder> projects = ProjectFinder.Find(root.Path);
@@ -77,8 +77,32 @@ public static class BacklogsEndpoint
                 await BacklogSource.ForAll(projects, worktree, githubBacklogs),
                 factorySource,
                 githubBacklogs);
-            return Results.Json(WithClaims(response, claims, root));
+            response = WithClaims(response, claims, root);
+            return Results.Json(estimates.IsOn ? WithEstimates(response, estimates.For(githubBacklogs), githubBacklogs) : response);
         });
+    }
+
+    /// <summary>Adds the <see cref="BacklogEntry.Estimate"/> of every numbered open and approval entry
+    /// (<c>[ ]</c> and <c>[?]</c>, as <c>job.py estimate</c>) from <paramref name="estimate"/> (project, story
+    /// link); a GitHub backlog's link is the item's <c>backlog/&lt;nnn&gt;-&lt;slug&gt;.md</c>. Other entries keep
+    /// <c>null</c>.</summary>
+    internal static BacklogsResponse WithEstimates(
+        BacklogsResponse response, Func<string, string, BacklogEstimate?> estimate, GithubBacklogs github)
+    {
+        List<ProjectBacklog> projects = [];
+        foreach (ProjectBacklog project in response.Projects)
+        {
+            bool fromGithub = github.IsGithub(project.Name);
+            BacklogEntry With(BacklogEntry entry)
+            {
+                string? link = entry.Number is null ? null : fromGithub ? EstimateReader.StoryLink(entry) : entry.Story;
+                return link is null ? entry : entry with { Estimate = estimate(project.Name, link) };
+            }
+
+            projects.Add(project with { Open = [.. project.Open.Select(With)], Approval = [.. project.Approval.Select(With)] });
+        }
+
+        return new BacklogsResponse(projects);
     }
 
     /// <summary>Adds each project's claims from the watcher's memory (never git): only claims on an item that has a

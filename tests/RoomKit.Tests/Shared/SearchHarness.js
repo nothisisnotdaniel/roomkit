@@ -1,12 +1,13 @@
 "use strict";
 
-// Runs the SearchScriptTests checks: loads the real search.js into a node:vm context with a stub document, a scripted
-// authFetch that records each URL (and the status text shown when it was sent), and stub globals for the app.js and
-// tasks.js helpers it calls (element, Categories, asText, asNumber, titleText, storyHash, openStory, categoryChip).
-// It passes a project before the view is built, builds the view, focuses the field, then enters queries and passes
-// projects, and prints the form, the focus, the requests and the "searching" class after each step as one JSON line.
+// Runs the SearchScriptTests checks: loads the real search.js into a node:vm context with stub globals (document with
+// #backlogs and #backlog-search, element, the tasks.js and app.js helpers it calls, window.scrollY and scrollTo, and a
+// scripted authFetch), builds the view (showSearch), types a query and runs user searches and live re-runs
+// (refreshSearch) against good, failing and held answers. After each step it records the status text, the status
+// hidden flag, the result nodes and whether they are the same nodes as before the step, and prints all steps as one
+// JSON line.
 // Usage: node SearchHarness.js <scenario.json>, where the file holds { "wwwroot": "<folder>" }. No timer and no
-// network: every wait is on the promise runSearch or setRoomKitSearchProject returned.
+// network: authFetch answers from a script, and every step awaits the promise runSearch or refreshSearch returned.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -14,13 +15,12 @@ const vm = require("node:vm");
 
 const scenario = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 
-let focused = null;
-
 function fakeElement(tag, className, text) {
   const item = {
     tag: tag,
-    id: "",
+    id: null,
     hidden: false,
+    type: "",
     className: className || "",
     textContent: text || "",
     children: [],
@@ -42,9 +42,7 @@ function fakeElement(tag, className, text) {
     addEventListener(name, listener) {
       (item.listeners[name] = item.listeners[name] || []).push(listener);
     },
-    focus() {
-      focused = item;
-    },
+    focus() {},
   };
   if (tag === "select") {
     // As in a browser: the value is the selected option's (else the first option's); setting it selects that option.
@@ -73,9 +71,6 @@ function fakeElement(tag, className, text) {
     add(name) {
       item.classList.toggle(name, true);
     },
-    remove(name) {
-      item.classList.toggle(name, false);
-    },
     contains(name) {
       return item.className.split(" ").includes(name);
     },
@@ -102,117 +97,140 @@ function find(node, id) {
   return null;
 }
 
-function all(node, list) {
-  list.push(node);
-  for (const child of node.children) {
-    all(child, list);
+// Each answer is { status, body }, { throws: true } or { held: <deferred> }; one is taken per request.
+const answers = [];
+const requests = [];
+
+function respond(answer) {
+  if (answer.throws) {
+    return Promise.reject(new Error("network"));
   }
-  return list;
+  return Promise.resolve({ ok: answer.status === 200, status: answer.status, json: () => Promise.resolve(answer.body) });
 }
 
-const requests = [];
 const sandbox = {
   console: console,
-  Promise: Promise,
+  JSON: JSON,
   document: {
-    getElementById(id) {
-      return find(backlogs, id);
-    },
+    getElementById: (id) => find(backlogs, id),
   },
-  window: {
-    scrollY: 0,
-    scrollTo() {},
-  },
-  Categories: ["bug", "ui"],
   element: fakeElement,
+  Categories: ["feature", "bug", "security", "ux", "ui", "tidy-up", "test", "ci", "docs"],
   asText: (value) => (typeof value === "string" ? value : ""),
-  asNumber: (value) => (Number.isInteger(value) ? value : null),
-  titleText: (value) => value,
+  asNumber: (value) => (typeof value === "number" && Number.isInteger(value) ? value : null),
+  asList: (value) => (Array.isArray(value) ? value : []),
+  titleText: (value) => (typeof value === "string" ? value : ""),
   storyHash: (project, number) => "#story/" + project + "/" + number,
-  openStory() {},
+  openStory: () => {},
   categoryChip: () => null,
-  async authFetch(url) {
-    const status = find(backlogs, "search-status");
-    requests.push({ url: url, status: status === null ? null : status.textContent });
-    return {
-      ok: true,
-      async json() {
-        return { items: [], total: 0, projects: ["Alpha", "factory"], unreadable: [] };
-      },
-    };
+  window: { scrollY: 0, scrollTo: () => {} },
+  authFetch: (url) => {
+    requests.push(url);
+    const answer = answers.shift();
+    if (!answer) {
+      return Promise.reject(new Error("no scripted answer"));
+    }
+    if (answer.held) {
+      return answer.held.promise.then(respond);
+    }
+    return respond(answer);
   },
 };
+
 const context = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(scenario.wwwroot, "search.js"), "utf8"), context, { filename: "search.js" });
 
-const field = () => find(backlogs, "search-field");
-const mark = () => find(backlogs, "search-mark");
-const category = () => find(backlogs, "search-category");
-
-// The requests sent since the last call and whether the results stand in place of the backlog.
-let seen = 0;
-function step(returned) {
-  const sent = requests.slice(seen);
-  seen = requests.length;
-  return { requests: sent, searching: backlogs.classList.contains("searching"), returned: returned };
+function held() {
+  const deferred = {};
+  deferred.promise = new Promise((resolve) => {
+    deferred.resolve = resolve;
+  });
+  return deferred;
 }
 
-async function main() {
-  const result = {};
-  // Passed before the view is built: kept for the first query.
-  result.beforeBuild = await context.setRoomKitSearchProject("Alpha");
-  context.showSearch();
-  result.built = step(null);
-
-  const nodes = all(searchBox, []);
-  result.ids = nodes.filter((node) => node.id !== "").map((node) => node.id);
-  result.selects = nodes.filter((node) => node.tag === "select").map((node) => node.id);
-  result.labels = nodes.filter((node) => node.tag === "label").map((node) => node.textContent);
-
-  context.focusSearch();
-  result.focused = focused === null ? null : focused.id;
-
-  // A passed project alone is no query.
-  result.projectAlone = step(await context.runSearch(true));
-
-  field().value = "zebra";
-  result.typed = step(await context.runSearch(true));
-
-  result.allProjects = step(await context.setRoomKitSearchProject(""));
-  result.factory = step(await context.setRoomKitSearchProject("factory"));
-  result.nullProject = step(await context.setRoomKitSearchProject(null));
-  await context.setRoomKitSearchProject("factory");
-  step(null);
-  result.undefinedProject = step(await context.setRoomKitSearchProject(undefined));
-  result.encoded = step(await context.setRoomKitSearchProject("A b&c"));
-
-  // Any other value changes nothing: no request, and the next search keeps the last project.
-  await context.setRoomKitSearchProject("Gamma");
-  step(null);
-  result.ignored = [];
-  for (const value of [5, true, {}, ["x"], 0, false]) {
-    result.ignored.push(step(await context.setRoomKitSearchProject(value)));
+function items(count, total) {
+  const list = [];
+  for (let number = 1; number <= count; number += 1) {
+    list.push({ project: "Alpha", number: number, mark: "open", title: "Item " + number, rest: "", story: true,
+      match: "title" });
   }
-  result.afterIgnored = step(await context.runSearch(true));
-
-  // Mark or category alone is a query; the passed project goes with it.
-  field().value = "";
-  mark().value = "open";
-  result.markOnly = step(await context.runSearch(true));
-  mark().value = "";
-  category().value = "bug";
-  result.categoryOnly = step(await context.setRoomKitSearchProject("Delta"));
-
-  // Nothing entered again: the backlog shows, whatever project is passed.
-  category().value = "";
-  result.cleared = step(await context.runSearch(true));
-  result.clearedProject = step(await context.setRoomKitSearchProject("Epsilon"));
-  return result;
+  return { status: 200, body: { items: list, total: total, projects: ["Alpha"], unreadable: [] } };
 }
 
-main().then((result) => {
+const failures = {
+  status400: { status: 400, body: { error: "invalid", detail: "server text" } },
+  thrown: { throws: true },
+  badShape: { status: 200, body: {} },
+};
+
+function nodeJson(node) {
+  return { tag: node.tag, className: node.className, text: node.textContent, children: node.children.map(nodeJson) };
+}
+
+const status = () => find(backlogs, "search-status");
+const results = () => find(backlogs, "search-results");
+
+// Runs one step (a function that starts a search and returns its promise) and records the state after it.
+async function step(start) {
+  const before = results().children.slice();
+  const returned = await start();
+  const after = results().children;
+  return {
+    returned: returned,
+    status: status().textContent,
+    statusHidden: status().hidden,
+    sameNodes: before.length === after.length && before.every((node, index) => node === after[index]),
+    results: after.map(nodeJson),
+  };
+}
+
+const userRun = (answer) => step(() => {
+  answers.push(answer);
+  return context.runSearch(true);
+});
+const liveRun = (answer) => step(() => {
+  answers.push(answer);
+  return context.refreshSearch();
+});
+
+(async () => {
+  const result = { texts: vm.runInContext("({ stale: SearchTexts.stale, failed: SearchTexts.failed })", context) };
+  context.showSearch();
+  find(backlogs, "search-field").value = "item";
+
+  // AC-1, AC-3, AC-5: a good user run, then live re-runs that fail in each way.
+  result.good = await userRun(items(2, 2));
+  for (const [name, answer] of Object.entries(failures)) {
+    result["live_" + name] = await liveRun(answer);
+  }
+
+  // AC-6: a live re-run whose answer is held, a newer user run that succeeds, then the held one fails.
+  const wait = held();
+  answers.push({ held: wait });
+  const older = context.refreshSearch();
+  answers.push(items(1, 1));
+  await context.runSearch(true);
+  result.overtaken = await step(() => {
+    wait.resolve(failures.status400);
+    return older;
+  });
+
+  // AC-7: a note, then a good live re-run; a note again, then a good user run with more items than it lists.
+  result.noteBeforeLive = await liveRun(failures.status400);
+  result.goodLive = await liveRun(items(2, 2));
+  result.noteBeforeUser = await liveRun(failures.thrown);
+  result.goodUser = await userRun(items(2, 5));
+
+  // AC-2, AC-8: a failing user run without a note before, then one with a note before.
+  result.userFailNoNote = await userRun(failures.status400);
+  await userRun(items(2, 2));
+  result.noteBeforeUserFail = await liveRun(failures.badShape);
+  result.userFailAfterNote = await userRun(failures.thrown);
+
+  result.leftAnswers = answers.length;
+  result.requests = requests.length;
   process.stdout.write(JSON.stringify(result) + "\n");
-}).catch((error) => {
+})().catch((error) => {
   process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");
   process.exit(1);
 });

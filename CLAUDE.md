@@ -22,11 +22,13 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `.gitattributes` (LF everywhere), `.gitignore` (`bin/`, `obj/`).
   - `src/RoomKit/`: the library (`RoomKitApp`, `RoomKitOptions`, `FactoryModule`, `IJobFormat` and the endpoints
     and services; `WeekPlanReader.cs` (public) with the internal `WeekPlans.cs` and `WeekResolver.cs`, job.py's
-    weekly plan rules), `wwwroot/` (the shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
+    weekly plan rules; `BacklogEstimate.cs` and `EstimateCache.cs`, job.py's estimate rules), `wwwroot/` (the
+    shared web files) and `scripts/` (`launch-agent.sh`/`.ps1`,
     `updater.sh`/`.ps1`, packed into the package).
   - `tests/RoomKit.Tests/`: the tests, the sample apps (`SampleRoom`, `CoreRoom`) and `Shared/` (fixtures:
     `TempFactoryRoot`, `TempTokenFolder`, `PushFakes`, `PushTestData`, `RepoCopy`, `WindowsReleaseFixture` and
-    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`).
+    its `.ps1`, `ScriptRun`, the skip attributes `ShellScriptFact`/`PythonFact`/`UnixFact`/`UnixTheory`/
+    `FactoryToolsFact`). `WeekCases/` and `EstimateCases/` hold job.py's own output for the parity tests.
     `WorkflowTests` reads the two workflows as text, `ReleaseVersionScriptTests`, `DevelopVersionScriptTests` and
     `OldPrereleasesScriptTests` run the release scripts, `ReleaseStepScriptTests` runs `release.yml`'s own `run:`
     blocks (event check, version, release, both prunes) with a fake `git` and `gh`, `PushLoginCheckScriptTests` runs
@@ -43,8 +45,9 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `HostRefusedScriptTests` runs `Shared/HostRefusedHarness.js` the same way: it loads the real `token.js` with a
     stub document, localStorage and a scripted fetch to check `authFetch` on a `421 bad_host`. `SearchScriptTests`
     runs `Shared/SearchHarness.js` the same way: it loads the real `search.js` with a stub document and a scripted
-    `authFetch` that records URLs to check the search form and `setRoomKitSearchProject`. `HostCheckTests` checks the
-    once-per-app warning of a refused request without a tailnet name.
+    `authFetch` to check the stale note of a failed live search re-run. `SearchProjectScriptTests` runs
+    `Shared/SearchProjectHarness.js` the same way, with an `authFetch` that records URLs, to check the search form and
+    `setRoomKitSearchProject`. `HostCheckTests` checks the once-per-app warning of a refused request without a tailnet name.
     `CiChangesScriptTests` copies the three `.github/scripts` Python files into a temp folder and runs
     `test_ci_changes.py` with `python3 -m unittest`.
   - `docs/roomkit.md`: the library's docs (the package readme).

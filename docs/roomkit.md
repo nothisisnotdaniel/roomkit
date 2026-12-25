@@ -45,6 +45,8 @@ The public types are few. Most of the code is `internal`. The public ones are:
 - Safe file access: `SafeFileReader`, `SafeFileWriter`, `NoFollowStat`, `PathStat` and `PathKind`.
 - Weekly plans (#21): `WeekPlanReader`, `WeekJobFiles` and `WeekAnswer`, and the answer's records `WeekResponse`,
   `WeekEntry`, `WeekPlan`, `WeekDates`, `WeekGoal`, `WeekTask`, `WeekItem` and `WeekRelease` (see Weekly plans).
+- Backlog estimates (#899): `BacklogEstimate`, `EstimateSpread` and `TokenSpread`, the value of
+  `BacklogEntry.Estimate` (see Estimates).
 - GitHub backlogs, read-only (#28): `GithubBacklogReader` (from the services), `GithubBacklogs`, `GithubBacklog`
   and `GithubReadState`; and the job.py runner seam `IJobPyRunner` with its `JobPyResult`, which an app or its
   tests may register (see GitHub backlogs under Factory module).
@@ -119,7 +121,9 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   story then gets its `Category: <name>` line where `StoryCategory.Set` places it (`BacklogEditor.RenderStory` with
   a category); without one the story is as before. The `edit.js` Add form has a Category select (`No category`,
   chosen first, then every name but `security`) and sends `category` only when a name is chosen.
-- The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`.
+- The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`. A
+  failed live re-run of the `search.js` search keeps the shown results and shows the fixed note `Results may be out
+  of date.` in the search status line until the next good run.
 - Search: `/api/search?q=&mark=&project=&category=` reads every project's backlog, then the factory's own, named
   `factory` as `/api/backlogs` names it (`FactoryBacklog`). With a github `factory` row the factory's items come
   only from the watcher's memory (no git, no job.py, the develop worktree is never read); otherwise from the develop
@@ -132,6 +136,10 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   that project's; a name that is neither is `400 {"error":"invalid"}`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
+- The default push badge: when the app sets no `IPushBadgeSource` of its own, every push carries the number of
+  jobs blocked on the user (a stage in `IJobFormat.BlockedStages`, the in-app badge's rule), at most 999 and 0 when
+  none is blocked. It reads the jobs fresh through `IJobFormat.ReadAll` at each push (no cache), within the 2 s
+  badge timeout (see App badge).
 - GitHub backlogs (`GithubBacklogWatcher`, `JobPy`): a project whose row in `factory/projects.json` has `"backlog":
   "github"` (exactly) reads its backlog through `<FactoryRoot>/factory/tools/job.py backlog show --project=P
   --stories`, run with an argument list (no shell) in the factory root by the interpreter in config key
@@ -325,6 +333,43 @@ read, refs and prerequisites take ASCII digits only, a linked, non-regular or ov
 project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its plan refs and release
 lines are `missing`.
 
+## Estimates
+
+With `FactoryModule.EstimateStateFile` set (the file name of a job's state in each job folder of
+`IJobFormat.JobsFolderPath`, one plain name, else `ArgumentException`; `null`, the default, leaves estimates off),
+`GET /api/backlogs` gives every numbered open (`[ ]`) and approval (`[?]`) entry an `estimate`, worked out in
+process with the rules of the factory's `job.py estimate`: it starts no process and writes no file. User, done and
+unnumbered entries, every entry while the setting is off, and an item without any past job (job.py's group
+`none`) have `estimate` `null`. `BacklogEstimate` serialized with `JsonSerializerDefaults.Web` has job.py's keys:
+`{group, matched, jobs, waitsIncluded, runtime{p25, median, p75}, tokens{p25, median, p75, jobs}}`.
+
+- Past jobs: every job folder (no dot name, a plain folder) of `<root>/<JobsFolderPath>`, then of the records
+  clone's `<folder>/jobs` (the clone is `FACTORY_RECORDS_DIR`, else `<root>-factory-records`; `<folder>` comes from
+  `<root>/factory/records.json`, at most 4 KiB, with a good `remote` and a `folder` name), an id once with the
+  root's first. A job counts when its state (strict UTF-8 JSON without BOM, at most 1 MiB) is an object with
+  `stage` `done`, `decision` `APPROVE`, `path` not `spike` and `started` and `ended` stamps (strptime's
+  `%Y-%m-%dT%H:%M:%SZ`) in order. Its runtime is the seconds between them less an integer `waited` of 0 or more
+  (else it counts in `waitsIncluded`), at least 0; its tokens the sum of the positive integer `input`, `cacheRead`
+  and `output` over the agents of a non-empty `tokens` object.
+- Category: the `Category:` line before the first `## ` line of the job's first story and of the item's story, the
+  value as written (stripped, not checked against the nine names): `<root>/<project>/backlog/<name>`, the
+  factory's from its develop worktree when there, or for a GitHub backlog the watcher's story of the item whose
+  `backlog/<nnn>-<slug>.md` it is.
+- Groups: `project+category` and `category` (when the item has a category), then `all`; the first with 5 jobs
+  wins, else `all` when it has a job. `runtime` and `tokens` are the 25th, 50th and 75th percentiles, linear
+  between closest ranks and rounded half up; `tokens` is `null` when no job of the group has tokens.
+- The estimates are kept between requests and built again only when the stat (no link followed) of a job folder,
+  a state file, `records.json`, a project folder's `CLAUDE.md`, `backlog.md` or `backlog/*.md`, or a GitHub
+  backlog's state or stories changes.
+- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked jobs folder, job
+  folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of
+  the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16
+  code unit, and a token sum must fit in 64 bits.
+
+The test data in `tests/RoomKit.Tests/EstimateCases/` is job.py's own output (`EstimateParityTests`);
+`EstimateLiveTests` runs the factory's current `job.py estimate` on the same cases when a factory root is on the
+machine (`ROOMKIT_FACTORY_ROOT`, else a parent folder of the repo with `factory/tools/job.py`).
+
 ## Web assets and tabs
 
 RoomKit's `wwwroot` files are static web assets with base path `/`, so an app serves them at `/app.css`,
@@ -400,6 +445,11 @@ most 2 s for the count: when that runs out, the token passed to `Current` is can
 `badge` and only the fixed text `Push badge timed out; sent without a badge` is logged (the source's task is left to
 finish on its own and its result is ignored). Without a badge source the payloads are unchanged. A second
 `SetPushBadge` call throws `InvalidOperationException`; `null` throws `ArgumentNullException`.
+
+With the factory module and no app source, the module sets its default badge after the app's hook: every push
+carries the blocked-job count (jobs whose stage is in `IJobFormat.BlockedStages`, read fresh at each push, at most
+999, 0 when none is blocked), so the icon matches the in-app blocked count while the app is closed. An app's own
+`SetPushBadge` wins: the module then adds none, and nothing throws. A core-only app gets no default source.
 
 ```csharp
 return RoomKitApp.Run(args, MyRoomApp.Options, MyRoomApp.Map,
