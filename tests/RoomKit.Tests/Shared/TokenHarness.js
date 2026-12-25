@@ -23,11 +23,15 @@ const lexicalNames = (() => {
   const names = [];
   const lines = source.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
+    if (/^class\b/.test(lines[index])) {
+      names.push("<unreadable class, line " + (index + 1) + ">");
+      continue;
+    }
     const declaration = /^(?:let|const)\b(.*)$/.exec(lines[index]);
     if (declaration === null) {
       continue;
     }
-    const name = /^\s+([A-Za-z_$][\w$]*)/.exec(declaration[1]);
+    const name = /^\s+([A-Za-z_$][\w$]*)\s*=[^,]*$/.exec(declaration[1]);
     names.push(name !== null ? name[1] : "<unreadable line " + (index + 1) + ">");
   }
   return names;
