@@ -158,7 +158,9 @@ function Get-RoomStatus {
     $server = Get-RoomTask $ServerTask
     $installed = [bool]($server -and (Get-RoomTask $UpdaterTask) -and [IO.File]::Exists((Join-Path (Join-Path $Support 'server') $ServerName)))
     $running = [bool]($server -and $server.State -eq 'Running' -and (Get-ServerProcessId))
-    return "Installed=$installed Running=$running"
+    if ($installed -and $running) { return 'Installed and running.' }
+    if ($installed) { return "Installed but not running. Check the $TaskPrefix tasks in Task Scheduler." }
+    return 'Not installed.'
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

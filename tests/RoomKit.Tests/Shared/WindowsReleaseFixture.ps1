@@ -531,7 +531,7 @@ if ($Scenario -eq 'live-server-install') {
         Expect (Install-Room $factory 'v1.2.0' 'desk.example.ts.net') 'Installed v1.2.0. Server running.'
         Expect $machine.ServerAction.HasExited $false
         Expect (Read-PrivateText 'installed-release' 200) ("v1.2.0" + [char]10)
-        Expect (Get-RoomStatus) 'Installed=True Running=True'
+        Expect (Get-RoomStatus) 'Installed and running.'
         Expect (Wait-ServerHealth '1.2.0') $true
         $server = Join-Path $Support 'server'
         Expect-SharingViolation { [Fixture.Rename]::OpenDirectory($Support) }
@@ -593,7 +593,7 @@ if ($Scenario -in 'lifecycle','sample') {
     [IO.File]::WriteAllText($updaterPath, $probe)
     Run-FixtureAction $UpdaterTask
     Expect ([IO.File]::ReadAllText((Join-Path (Join-Path $Support 'server') 'received-root.txt'))) $factory
-    Expect (Get-RoomStatus) 'Installed=True Running=True'
+    Expect (Get-RoomStatus) 'Installed and running.'
     if ($Scenario -eq 'sample') {
         Expect $DataFolder 'SampleRoom'
         Expect $ServerTask "SampleRoom-server-$($UserSid.Value)"
@@ -604,7 +604,7 @@ if ($Scenario -in 'lifecycle','sample') {
     }
     Expect (Uninstall-Room) 'Uninstalled.'
     if ($Scenario -eq 'lifecycle') { Expect ($history -ccontains 'terminated server child') $true }
-    Expect (Get-RoomStatus) 'Installed=False Running=False'
+    Expect (Get-RoomStatus) 'Not installed.'
     Expect $tasks.Count 0
     Expect ([IO.Directory]::Exists((Join-Path $Support 'server'))) $false
     Expect ([IO.File]::ReadAllText((Join-Path $Support 'access-token'))) 'fixture sentinel'
@@ -654,7 +654,7 @@ if ($Scenario -in 'lifecycle','sample') {
     Expect $machine.ScheduledResult 'busy'
     Expect (Marker) $old
     Expect $tasks.Count 2
-    Expect (Get-RoomStatus) 'Installed=True Running=True'
+    Expect (Get-RoomStatus) 'Installed and running.'
     Expect (Wait-ServerHealth '1.2.0') $true
     Expect (Read-PrivateText 'update-result.json' 4KB) '{"prior":true}'
     Expect (Read-PrivateText 'last-check' 32) $priorStamp
@@ -669,7 +669,7 @@ if ($Scenario -in 'lifecycle','sample') {
     Expect (ListCount) 2
     Expect (Current-Code) '1.3.0'
     Expect (Marker) $offered
-    Expect (Get-RoomStatus) 'Installed=True Running=True'
+    Expect (Get-RoomStatus) 'Installed and running.'
 } elseif ($Scenario -eq 'interval') {
     $offered = $old
     # The first check is due only through the installer's marker, since the seeded stamp is fresh.
@@ -776,7 +776,7 @@ public static void TryEnable(string name) {
     Expect ([object]::ReferenceEquals($tasks[$UpdaterTask], $updater)) $true
     Expect (Current-Code) '1.2.0'
     Expect (Marker) $old
-    Expect (Get-RoomStatus) 'Installed=True Running=True'
+    Expect (Get-RoomStatus) 'Installed and running.'
     $offered = $old
     Expect (Invoke-FixtureUpdaterTask) 'current'
     Expect (ListCount) 1

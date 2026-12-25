@@ -299,7 +299,9 @@ if (!WeekPlanReader.TryReadQuery(context.Request.Query, out string? week))
     return Results.Content(WeekPlanReader.InvalidBody, "application/json", statusCode: 400);
 }
 
-WeekAnswer answer = await reader.Answer(week, DateOnly.FromDateTime(time.GetLocalNow().DateTime));
+// One snapshot of the GitHub backlogs per answer (githubReader is the app's GithubBacklogReader); it runs nothing.
+WeekAnswer answer = await reader.Answer(week, DateOnly.FromDateTime(time.GetLocalNow().DateTime),
+    githubReader.Snapshot());
 return answer.Response is null
     ? Results.Content(answer.ErrorBody, "application/json", statusCode: answer.StatusCode)
     : Results.Json(answer.Response);
@@ -325,6 +327,19 @@ return answer.Response is null
   listed: `404` `NoPlanBody` (`{"error":"no_plan"}`). A missing plans folder, a doubled week, a plan that breaks the
   rules, an unreadable backlog or any other failure: `502` `FailedBody` (`{"error":"week_failed"}`). No error body
   holds a path, exception text or git output.
+- `Answer(week, today, github, cancellationToken)`: the same answer over one `GithubBacklogs` snapshot (a host's
+  `GithubBacklogReader.Snapshot()`; `null` is the answer without one). A ref into a project whose
+  `factory/projects.json` row says `"backlog": "github"` (the factory's own `factory` row too) resolves from the
+  snapshot's items, rendered as job.py's `ghbacklog.lines` renders them (`[#N](backlog/NNN-slug.md) Title`, then
+  ` (after: …)` and ` → job` for a done item, in row order; a row without a number is skipped), and that project's
+  `backlog.md` is never read. Without that row the factory's `backlog.md` is read as before. The answer reads GitHub
+  only from the snapshot: it never calls `GithubBacklogReader` and starts no process. When the plan resolved but a
+  GitHub backlog it reads is still loading (a GitHub row the snapshot does not list counts as loading) or failed, the
+  answer is `502` `LoadingBody` (`{"error":"week_failed","reason":"loading"}`) or `GithubFailedBody`
+  (`{"error":"week_failed","reason":"github_failed"}`), failed winning when both apply; a plan with no GitHub ref
+  still answers `200`. Any other failure (a plan that breaks the rules, another project's unreadable `backlog.md`)
+  stays the plain `FailedBody`. The bodies are these fixed strings: no token, URL, repo name or the snapshot's
+  `Error` text is ever in them. `ResolveJson(week)` takes no snapshot.
 - `IsWeek(value)`: `YYYYWW` with a week `01`–`53`. `TryReadQuery(query, out week)`: no query (week `null`) or
   exactly one `week` parameter with one well-formed value; anything else is `false` (answer `400`).
 - `WeekResponse` serialized with `JsonSerializerDefaults.Web` (what `Results.Json` uses) is
@@ -338,10 +353,10 @@ FIFO: the plan (at most 1 MiB), each referenced `backlog.md` (at most 4 MiB; any
 release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`, then
 `rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without a
 tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice, unlike
-job.py: a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a records clone are not
-read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is never followed, and a
-project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its plan refs and release
-lines are `missing`.
+job.py: without a snapshot a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a
+records clone are not read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is
+never followed, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its
+plan refs and release lines are `missing`.
 
 ## Estimates
 
@@ -503,7 +518,7 @@ variable assignments: `APP_NAME`, `LABEL`, `UPDATER_LABEL`, `SUPPORT_FOLDER`, `L
 `RELEASES`, `APP_PORT`, `TARBALL_PREFIX`, `SERVER_NAME` and `SOLUTION_FILE`. Everything outside the block stays
 byte-identical to RoomKit's copy, so a newer RoomKit's scripts can be taken over by keeping the block.
 
-Windows apps copy `scripts/launch-agent.ps1` and `scripts/updater.ps1` from the same package. Keep them together. The installer uses the updater's verification, task and swap functions. Set the assignments between `# roomkit:app-begin` and `# roomkit:app-end` in the updater to the app's data folder, task prefix, executable, ZIP prefix, port, GitHub repository and relative job paths. Job files carry a JSON `stage` field. Each account gets its own tasks and data under `%LOCALAPPDATA%`.
+Windows apps copy `scripts/launch-agent.ps1` and `scripts/updater.ps1` from the same package. Keep them together. The installer uses the updater's verification, task and swap functions. Set the assignments between `# roomkit:app-begin` and `# roomkit:app-end` in the updater to the app's data folder, task prefix, executable, ZIP prefix, port, GitHub repository and relative job paths. Job files carry a JSON `stage` field. Each account gets its own tasks and data under `%LOCALAPPDATA%`. `launch-agent.ps1 -Action status` prints `Installed and running.`, `Installed but not running. Check the <TaskPrefix> tasks in Task Scheduler.` or `Not installed.`; a release, download or verification failure ends with a next step to take.
 
 Publish the single-file executable, `wwwroot` and both scripts at the root of `<prefix>-<version>-win-x64.zip`. Add one SHA-256 entry for that filename to the release's `SHA256SUMS`. The installer accepts `install -FactoryRoot <path> [-Release <tag>] [-TailnetHost <host>]`, `status` and `uninstall`. A running update checks the scheduled server's PID, listener and health version before advancing the release marker.
 
