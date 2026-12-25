@@ -7,10 +7,18 @@ namespace RoomKit.Tests;
 
 /// <summary>Guards the test process and the app against native file watchers, whose start waits on fseventsd on
 /// macOS: every test host polls (set by <see cref="ModuleSetup"/>), and the app's file config sources never reload on
-/// change, not even when a caller's argument asks for it.</summary>
-public sealed class FileWatchTests
+/// change, not even when a caller's argument asks for it. Building a core app or calling <c>RoomKitApp.Create</c> sets
+/// the process-wide <see cref="RoomContext"/>, so these run in the core room collection and put the sample context
+/// back after each test.</summary>
+[Collection(CoreRoomCollection.Name)]
+public sealed class FileWatchTests : IDisposable
 {
     private const string ReloadOnArgument = "--hostBuilder:reloadConfigOnChange=true";
+
+    public void Dispose()
+    {
+        RoomContext.Use(SampleRoom.Options, SampleRoom.Jobs);
+    }
 
     [Fact]
     public async Task TestHostContentRootPolls()

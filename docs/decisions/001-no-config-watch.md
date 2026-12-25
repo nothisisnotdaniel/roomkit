@@ -1,6 +1,6 @@
 # 001 RoomKit does not watch its config files
 
-Status: accepted
+Status: done
 From: RoomKit #42, 2026-12-25
 
 ## Context
