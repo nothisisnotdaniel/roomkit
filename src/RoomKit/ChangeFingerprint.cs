@@ -181,7 +181,7 @@ public static class ChangeFingerprint
     }
 
     /// <summary>One line per name; the name is length-prefixed so no name can imitate a separator.</summary>
-    private static void Append(StringBuilder text, string name, PathStat stat)
+    internal static void Append(StringBuilder text, string name, PathStat stat)
     {
         text.Append(name.Length).Append(':').Append(name).Append('\0');
         switch (stat.Kind)
@@ -203,7 +203,7 @@ public static class ChangeFingerprint
         text.Append('\n');
     }
 
-    private static string Hash(StringBuilder text)
+    internal static string Hash(StringBuilder text)
     {
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }

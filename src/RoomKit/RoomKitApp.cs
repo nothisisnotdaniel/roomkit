@@ -183,11 +183,17 @@ public static class RoomKitApp
         RoomServices services = new(builder.Services, builder.Configuration);
         if (factory is not null && root is not null)
         {
-            FactoryModule.AddServices(services, root, dataFolder);
+            FactoryModule.AddServices(services, factory, root, dataFolder);
         }
 
         AddPush(builder, dataFolder);
         addServices?.Invoke(services);
+        if (factory is not null && root is not null)
+        {
+            // After the app's hook, so an app's own badge source wins.
+            FactoryModule.AddPushBadge(services, factory.Jobs, root);
+        }
+
         configure?.Invoke(builder);
 
         // RoomKit's web files are static web assets: a published app has them in its wwwroot, a built one finds them

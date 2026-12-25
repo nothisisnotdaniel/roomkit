@@ -708,7 +708,7 @@ internal sealed partial class WeekResolver
 
     /// <summary>Whether the path itself, links not followed, is of <paramref name="kind"/> and no reparse point (a
     /// Windows link or junction).</summary>
-    private static bool IsUnlinked(string path, PathKind kind)
+    internal static bool IsUnlinked(string path, PathKind kind)
     {
         if (NoFollowStat.Of(path).Kind != kind)
         {

@@ -1,0 +1,38 @@
+[
+ {
+  "project": "Solo",
+  "item": 1,
+  "title": "S one",
+  "category": "feature",
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 3,
+   "waitsIncluded": 1,
+   "runtime": {
+    "p25": 9,
+    "median": 10,
+    "p75": 19
+   },
+   "tokens": null
+  }
+ },
+ {
+  "project": "Solo",
+  "item": 2,
+  "title": "T two",
+  "category": null,
+  "estimate": {
+   "group": "all",
+   "matched": [],
+   "jobs": 3,
+   "waitsIncluded": 1,
+   "runtime": {
+    "p25": 9,
+    "median": 10,
+    "p75": 19
+   },
+   "tokens": null
+  }
+ }
+]
