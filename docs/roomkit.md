@@ -124,6 +124,16 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
 - The web files `edit.js`, `counts.js`, `search.js`, `capture.js`, `history.js`, `doctor.js` and `live.js`. A
   failed live re-run of the `search.js` search keeps the shown results and shows the fixed note `Results may be out
   of date.` in the search status line until the next good run.
+- Search: `/api/search?q=&mark=&project=&category=` reads every project's backlog, then the factory's own, named
+  `factory` as `/api/backlogs` names it (`FactoryBacklog`). With a github `factory` row the factory's items come
+  only from the watcher's memory (no git, no job.py, the develop worktree is never read); otherwise from the develop
+  worktree's `factory/` (or, while a factory job runs and `backlog` holds edits develop lacks, from that branch's
+  worktree, as `/api/backlogs` reads it), with one bounded `git worktree list` per request. `factory#N` finds item
+  N, a story word finds an item through its story (`match: "story"`), and an item that links a story is
+  `story: true`. The response's `projects` lists the project names, then `factory`; `unreadable` lists `factory`
+  (last) when its backlog can't be read (no develop worktree, not on develop, GitHub `loading` or `github_failed`),
+  and the projects' results stay as they are. `project=factory` returns only factory items, a project name only
+  that project's; a name that is neither is `400 {"error":"invalid"}`.
 - The job and backlog push source: a job moving into a blocked stage, into the done stage (with `notifyDone`) and
   a new `[?]` backlog line.
 - The default push badge: when the app sets no `IPushBadgeSource` of its own, every push carries the number of
@@ -138,14 +148,14 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   `ProjectFinder` folder), its `/api/backlogs` entry (still the last one), `/api/story?project=factory` and
   `/api/backlog/change` with `project: "factory"` use that memory and job.py like a GitHub project's, and the
   develop worktree, the root checkout and the `backlog` branch are left alone, also while a factory job runs.
-  `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, `/api/changes` and the push source still list only the
-  projects. A missing, unreadable or invalid `projects.json` counts every project as a file backlog, and file
-  backlogs (and the factory's own without a github row) keep the file paths; job.py is never run for them. job.py
-  runs with RoomKit's whole environment (it needs `gh`'s login and `PATH`), so `FACTORY_PYTHON` and that environment
-  are trusted operator input, like the factory root itself. Every job.py call passes the project as one
-  `--project=P` argument. A project folder whose name starts with `-` is never a GitHub project, even with a github
-  row: it is read as a file backlog, its name never reaches job.py (where it could read as an option), and the
-  watcher logs one warning per process that names no folder.
+  `/api/search` searches that memory too (see Search above). `/api/tasks`, `/api/inbox`, `/api/doctor`,
+  `/api/changes` and the push source still list only the projects. A missing, unreadable or invalid `projects.json`
+  counts every project as a file backlog, and file backlogs (and the factory's own without a github row) keep the
+  file paths; job.py is never run for them. job.py runs with RoomKit's whole environment (it needs `gh`'s login and
+  `PATH`), so `FACTORY_PYTHON` and that environment are trusted operator input, like the factory root itself. Every
+  job.py call passes the project as one `--project=P` argument. A project folder whose name starts with `-` is never
+  a GitHub project, even with a github row: it is read as a file backlog, its name never reaches job.py (where it
+  could read as an option), and the watcher logs one warning per process that names no folder.
   - The watcher reads each GitHub project once at start and then every 30 s (`Interval`, a `TimeProvider`
     timer), one at a time, with `ShowTimeout` 60 s, and keeps the last result in memory. Requests read only that
     memory: `/api/backlogs`, `/api/tasks`, `/api/inbox`, `/api/search`, `/api/doctor`, the push source and
@@ -395,6 +405,20 @@ doesn't accept this address yet. Set its tailnet name on the server, restart it,
 `p#host-refused` (class `error`, `role="alert"`) that it creates once as the first child of `body` (no host markup
 change), set with `textContent` only, and the call rejects with `Error("bad_host")`. The token view and the stored
 token stay as they are; any other `421` body is returned to the caller.
+
+### Search
+
+`search.js` (factory module) builds the search box at the top of the Backlogs view: the field and the Mark and
+Category selects, and no project select of its own (no `#search-project`). It searches the project the host passes,
+or all projects and the factory when none is passed. The host passes its choice with
+`setRoomKitSearchProject(name)`: a non-empty string (a project name or `factory`) makes the next requests send
+`&project=<encoded name>`; `""`, `null` or `undefined` means all projects (no `project` parameter); any other value
+changes nothing. It may be called before the view is built (the value is kept). When a query is entered (field text,
+a mark or a category), it searches again at once and shows `Searching…`; a passed project alone is no query: with an
+empty field and no mark or category nothing is sent and the backlog shows. It returns a promise of `true`, or of
+`false` when that search failed. A name the server doesn't know answers `400` and shows `Can't search right now.`,
+so pass only listed names. `focusSearch()` still focuses `#search-field`, so the host's old `#search` link keeps
+working.
 
 ### App badge
 
