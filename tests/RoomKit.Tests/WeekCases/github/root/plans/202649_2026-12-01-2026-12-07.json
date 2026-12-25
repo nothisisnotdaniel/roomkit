@@ -1,0 +1,16 @@
+{"format":1,"week":{"from":"2026-12-01","to":"2026-12-07"},
+"goals":[{"title":"Use the GitHub backlog","status":"open","note":""}],
+"tasks":[
+{"text":"One","owner":"factory","ref":"Gh#1"},
+{"text":"Two","owner":"factory","ref":"Gh#2"},
+{"text":"Three","owner":"factory","ref":"Gh#3"},
+{"text":"Four","owner":"you","ref":"Gh#4"},
+{"text":"Five","owner":"you","ref":"Gh#5"},
+{"text":"Six","owner":"factory","ref":"Gh#6"},
+{"text":"Seven","owner":"factory","ref":"Gh#7"},
+{"text":"Eight","owner":"factory","ref":"Gh#8"},
+{"text":"Only in the stale file","owner":"factory","ref":"Gh#42"},
+{"text":"Plain one","owner":"factory","ref":"Plain#1","after":"Gh#6"},
+{"text":"After open","owner":"you","after":"Gh#1"}
+],
+"releases":[{"project":"Gh"}]}

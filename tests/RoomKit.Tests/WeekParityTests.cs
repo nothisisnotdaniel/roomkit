@@ -1,10 +1,12 @@
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace RoomKit.Tests;
 
 /// <summary>AC-1: <see cref="WeekPlanReader"/> against what the factory's job.py printed for the same files
 /// (<c>WeekCases/README.md</c>). Each case's <c>root/</c> is copied to its own temp root outside any git repo, its
-/// <c>develop/</c> to a second one, and the result must equal the expected JSON exactly.</summary>
+/// <c>develop/</c> to a second one, and the result must equal the expected JSON exactly. A case with <c>github/</c>
+/// resolves over the snapshot of a sample app whose fake job.py prints those files (AC-1, AC-3, AC-6).</summary>
 public sealed class WeekParityTests
 {
     /// <summary>The cases the spec asks for at least.</summary>
@@ -12,6 +14,7 @@ public sealed class WeekParityTests
     [
         "tasks", "jobs", "refs-missing", "releases-no-repo", "list", "invalid-unknown-key", "invalid-format-float",
         "invalid-monday", "invalid-name-mismatch", "invalid-done-with-ref", "invalid-ref-long",
+        "github",
     ];
 
     /// <summary>The day the cases are read on: Thursday of week 202649.</summary>
@@ -81,7 +84,10 @@ public sealed class WeekParityTests
         AssertSame(expectedList, rows);
 
         string week = (string)spec["week"]!;
-        JsonObject? resolved = await reader.ResolveJson(week);
+        GithubBacklogs? github = await Github(folder, root.Path);
+        JsonObject? resolved = github is null
+            ? await reader.ResolveJson(week)
+            : (await reader.Resolve(week, WeekReads.None, github))?.Plan;
         if (spec["fails"]?.GetValue<bool>() == true)
         {
             Assert.Null(resolved);
@@ -95,6 +101,52 @@ public sealed class WeekParityTests
 
         Assert.NotNull(resolved);
         AssertSame(JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "expected.json")))!, resolved);
+        if (github is not null)
+        {
+            // The answer over the same snapshot is 200 with the typed form of that plan.
+            WeekAnswer answer = await reader.Answer(week, Today, github);
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Null(answer.ErrorBody);
+            Assert.Equal(
+                System.Text.Json.JsonSerializer.Serialize(WeekPlanReader.ReadPlan(resolved.ToJsonString())),
+                System.Text.Json.JsonSerializer.Serialize(answer.Response!.Plan));
+        }
+    }
+
+    /// <summary>The GitHub backlogs of a case: <c>null</c> without a <c>github/</c> folder; else the snapshot of a
+    /// sample app over the case's root whose fake job.py prints <c>github/&lt;P&gt;.json</c> for
+    /// <c>backlog show</c> of P, taken once every one of those projects is ready.</summary>
+    internal static async Task<GithubBacklogs?> Github(string folder, string root)
+    {
+        string shows = Path.Combine(folder, "github");
+        if (!Directory.Exists(shows))
+        {
+            return null;
+        }
+
+        Dictionary<string, string> outputs = Directory.GetFiles(shows, "*.json")
+            .ToDictionary(file => Path.GetFileNameWithoutExtension(file), File.ReadAllText, StringComparer.Ordinal);
+        await using SampleServerFactory factory = new(root);
+        factory.JobPy.Respond = (arguments, _) =>
+            FakeJobPy.IsShow(arguments) && ShowProject(arguments) is string project
+            && outputs.TryGetValue(project, out string? output)
+                ? FakeJobPy.Exit(0, output)
+                : FakeJobPy.Exit(1);
+        using HttpClient client = await factory.TokenClient();
+        GithubBacklogReader reader = factory.Services.GetRequiredService<GithubBacklogReader>();
+        FakeJobPy.WaitUntil(() => outputs.Keys.All(project => reader.State(project).IsReady),
+            "every GitHub project of the case reads IsReady");
+        GithubBacklogs snapshot = reader.Snapshot();
+        await factory.Stop();
+        return snapshot;
+    }
+
+    /// <summary>The <c>P</c> of a <c>--project=P</c> argument, or <c>null</c>.</summary>
+    internal static string? ShowProject(IReadOnlyList<string> arguments)
+    {
+        const string Prefix = "--project=";
+        return arguments.FirstOrDefault(argument => argument.StartsWith(Prefix, StringComparison.Ordinal))
+            ?[Prefix.Length..];
     }
 
     /// <summary>The release lines of a case run git in the temp root, which is in no repo: all <c>missing</c>.
