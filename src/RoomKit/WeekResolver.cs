@@ -9,11 +9,16 @@ namespace RoomKit;
 /// #129): each task's status from the backlogs and the root's job states (the files <see cref="WeekJobFiles"/>
 /// names), each release's tag state from two read-only git calls. Each member copies the job.py function or constant
 /// named in its <c>job.py:</c> comment; keep them in step (the <c>WeekCases</c> test data shows a difference). One
-/// instance serves one request: it caches the backlogs and reads the job states once. By choice, unlike job.py: a
-/// project whose <c>factory/projects.json</c> row says <c>"backlog": "github"</c> has no backlog here, jobs only in
-/// the records clone are not read, refs and prerequisites take ASCII digits only, a last tag outside
-/// <see cref="IsSafeTag"/> gives <c>missing</c>, and a project folder or <c>CLAUDE.md</c> that is a link (or reparse
-/// point) is no project. A backlog that can't be read throws, as job.py fails.</summary>
+/// instance serves one request: it caches the backlogs and reads the job states once. A project whose
+/// <c>factory/projects.json</c> row says <c>"backlog": "github"</c> (the factory's own <c>factory</c> row too) takes
+/// its items from the one <see cref="GithubBacklogs"/> snapshot the request was given (the watcher's memory; no
+/// process runs), rendered as job.py's <c>ghbacklog.lines</c> renders them, and never reads its <c>backlog.md</c>. A
+/// GitHub backlog that is still loading or failed counts as empty and sets <see cref="GithubNotReady"/>, so the caller
+/// can tell that it was the only reason the plan can't be shown. Without a snapshot (<c>null</c>) such a project has
+/// no backlog here, as before. By choice, unlike job.py: jobs only in the records clone are not read, refs and
+/// prerequisites take ASCII digits only, a last tag outside <see cref="IsSafeTag"/> gives <c>missing</c>, and a
+/// project folder or <c>CLAUDE.md</c> that is a link (or reparse point) is no project. A backlog that can't be read
+/// throws, as job.py fails.</summary>
 internal sealed partial class WeekResolver
 {
     /// job.py: ACTIVE
@@ -53,6 +58,8 @@ internal sealed partial class WeekResolver
 
     private readonly WeekReads reads;
 
+    private readonly GithubBacklogs? github;
+
     private readonly Dictionary<string, List<(string Mark, string Text)>?> backlogs = new(StringComparer.Ordinal);
 
     private JsonObject? projects;
@@ -70,13 +77,31 @@ internal sealed partial class WeekResolver
     }
 
     /// <summary>A resolver whose every file read, folder listing and git run is preceded by
-    /// <paramref name="reads"/>' check, which throws once its token is cancelled (#23).</summary>
-    public WeekResolver(string root, string? developDir, WeekJobFiles jobFiles, WeekReads reads)
+    /// <paramref name="reads"/>' check, which throws once its token is cancelled (#23). A GitHub backlog comes from
+    /// <paramref name="github"/>, one snapshot per request; <c>null</c> (the default) gives a GitHub row no backlog,
+    /// as before.</summary>
+    public WeekResolver(
+        string root, string? developDir, WeekJobFiles jobFiles, WeekReads reads, GithubBacklogs? github = null)
     {
         this.root = root;
         this.developDir = DevelopDir(root, developDir);
         this.jobFiles = jobFiles;
         this.reads = reads;
+        this.github = github;
+    }
+
+    /// <summary>Why a GitHub backlog the plan reads is not ready: <c>null</c> when every one it read is ready (or
+    /// there is no snapshot), <see cref="GithubBacklog.FailedReason"/> when one failed, else
+    /// <see cref="GithubBacklog.LoadingReason"/>. One of the two fixed strings, never job.py or exception text. While
+    /// it is set the resolved plan is not to be shown.</summary>
+    public string? GithubNotReady { get; private set; }
+
+    /// <summary>The stronger of two not-ready reasons: a failed read wins over a loading one.</summary>
+    public static string StrongerReason(string? current, string next)
+    {
+        return current == GithubBacklog.FailedReason || next == GithubBacklog.FailedReason
+            ? GithubBacklog.FailedReason
+            : GithubBacklog.LoadingReason;
     }
 
     /// job.py: develop_dir — the config value, else <c>&lt;parent&gt;/&lt;root name&gt;-factory-develop</c>.
@@ -445,10 +470,11 @@ internal sealed partial class WeekResolver
     }
 
     /// job.py: local_items — the (mark, text) items of a project's backlog.md from read_dir, or <c>null</c> when
-    /// it has none (here also for a GitHub backlog); cached per project as plan_item's <c>backlogs</c>. A project's
-    /// (not <c>factory</c>'s) file is read relative to its folder opened without following links
-    /// (<see cref="SafeFileReader.ReadBytesAt(string, string, long)"/>), so a folder swapped for a link after
-    /// <see cref="IsProject"/> is not followed on Unix.
+    /// it has none; for a GitHub backlog (the factory's too when its <c>factory</c> row says github) the items of the
+    /// request's snapshot (<see cref="GithubItems"/>), or <c>null</c> without a snapshot; cached per project as
+    /// plan_item's <c>backlogs</c>. A project's (not <c>factory</c>'s) file is read relative to its folder opened
+    /// without following links (<see cref="SafeFileReader.ReadBytesAt(string, string, long)"/>), so a folder swapped
+    /// for a link after <see cref="IsProject"/> is not followed on Unix.
     private List<(string Mark, string Text)>? Backlog(string project)
     {
         if (backlogs.TryGetValue(project, out List<(string Mark, string Text)>? cached))
@@ -457,7 +483,27 @@ internal sealed partial class WeekResolver
         }
 
         List<(string Mark, string Text)>? listed = null;
-        if (!IsGithubBacklog(project))
+        if (IsGithubBacklog(project))
+        {
+            if (github is not null)
+            {
+                GithubBacklog state = github.State(project);
+                if (state.State == GithubReadState.Ready && state.Backlog is not null)
+                {
+                    listed = GithubItems(state);
+                }
+                else
+                {
+                    // job.py fails here; the plan goes on over an empty backlog so a later failure still shows.
+                    string reason = state.State == GithubReadState.Failed
+                        ? GithubBacklog.FailedReason
+                        : GithubBacklog.LoadingReason;
+                    GithubNotReady = StrongerReason(GithubNotReady, reason);
+                    listed = [];
+                }
+            }
+        }
+        else
         {
             string folder = ReadDir(project);
             string file = Path.Combine(folder, BacklogFileName);
@@ -471,6 +517,46 @@ internal sealed partial class WeekResolver
         }
 
         backlogs[project] = listed;
+        return listed;
+    }
+
+    /// job.py: items (of a GitHub snapshot) — the (mark, text) of each item as <c>ghbacklog.item_line</c> renders it:
+    /// <c>[#N](backlog/NNN-slug.md) Title (after: …) → job</c>, in row order; a row without a number is skipped. A
+    /// backlog that is not ready (still loading or failed) throws, as job.py fails when it can't read GitHub.
+    public static List<(string Mark, string Text)> GithubItems(GithubBacklog state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.State != GithubReadState.Ready || state.Backlog is null)
+        {
+            throw new InvalidDataException("the GitHub backlog is not read");
+        }
+
+        List<(string Mark, string Text)> listed = [];
+        foreach (BacklogEntry entry in state.Backlog.All.OrderBy(entry => entry.Line))
+        {
+            if (entry.Number is not int number)
+            {
+                continue;
+            }
+
+            StringBuilder text = new();
+            text.Append("[#").Append(number.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append("](").Append(BacklogEditor.StoryPath(number, entry.Title)).Append(") ").Append(entry.Title);
+            if (entry.After.Count > 0)
+            {
+                text.Append(" (after: ").Append(string.Join("; ", entry.After.Select(dependency =>
+                    (dependency.Project ?? string.Empty) + "#"
+                    + dependency.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)))).Append(')');
+            }
+
+            if (entry.Mark == "x" && DoneRest().Match(entry.Rest) is { Success: true } done)
+            {
+                text.Append(" → ").Append(done.Groups[1].Value);
+            }
+
+            listed.Add((entry.Mark, text.ToString()));
+        }
+
         return listed;
     }
 
@@ -765,4 +851,8 @@ internal sealed partial class WeekResolver
 
     [GeneratedRegex(@"\Av[0-9A-Za-z._+-]{0,100}\z", RegexOptions.CultureInvariant)]
     private static partial Regex SafeTag();
+
+    /// <summary>The job of a done GitHub item, as RoomKit keeps it in <c>Rest</c>: <c>→ &lt;job&gt;</c>.</summary>
+    [GeneratedRegex(@"\A→ (\S+)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DoneRest();
 }

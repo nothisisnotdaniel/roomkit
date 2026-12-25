@@ -1,0 +1,7 @@
+{
+ "project": "Gh",
+ "stage": "build",
+ "stories": [
+  "Gh/backlog/003-run-it-now-with-punctuation-more.md"
+ ]
+}

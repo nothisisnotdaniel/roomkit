@@ -1,0 +1,145 @@
+{
+ "format": 1,
+ "week": {
+  "from": "2026-12-01",
+  "to": "2026-12-07"
+ },
+ "goals": [
+  {
+   "title": "Use the GitHub backlog",
+   "status": "open",
+   "note": ""
+  }
+ ],
+ "tasks": [
+  {
+   "text": "One",
+   "owner": "factory",
+   "ref": "Gh#1",
+   "item": {
+    "title": "First open",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Two",
+   "owner": "factory",
+   "ref": "Gh#2",
+   "item": {
+    "title": "Second open",
+    "mark": " "
+   },
+   "status": "blocked",
+   "waitsFor": [
+    "Gh#1"
+   ]
+  },
+  {
+   "text": "Three",
+   "owner": "factory",
+   "ref": "Gh#3",
+   "item": {
+    "title": "Run it: now, with Punctuation & more words!",
+    "mark": " "
+   },
+   "status": "running",
+   "waitsFor": []
+  },
+  {
+   "text": "Four",
+   "owner": "you",
+   "ref": "Gh#4",
+   "item": {
+    "title": "Hand task",
+    "mark": "h"
+   },
+   "status": "waiting",
+   "waitsFor": []
+  },
+  {
+   "text": "Five",
+   "owner": "you",
+   "ref": "Gh#5",
+   "item": {
+    "title": "Proposal",
+    "mark": "?"
+   },
+   "status": "waiting",
+   "waitsFor": []
+  },
+  {
+   "text": "Six",
+   "owner": "factory",
+   "ref": "Gh#6",
+   "item": {
+    "title": "Done thing",
+    "mark": "x"
+   },
+   "status": "done",
+   "waitsFor": []
+  },
+  {
+   "text": "Seven",
+   "owner": "factory",
+   "ref": "Gh#7",
+   "item": {
+    "title": "Needs plain",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "Eight",
+   "owner": "factory",
+   "ref": "Gh#8",
+   "item": {
+    "title": "Needs missing",
+    "mark": " "
+   },
+   "status": "missing",
+   "waitsFor": [
+    "Gh#99"
+   ]
+  },
+  {
+   "text": "Only in the stale file",
+   "owner": "factory",
+   "ref": "Gh#42",
+   "status": "missing",
+   "waitsFor": []
+  },
+  {
+   "text": "Plain one",
+   "owner": "factory",
+   "ref": "Plain#1",
+   "after": "Gh#6",
+   "item": {
+    "title": "Plain item",
+    "mark": " "
+   },
+   "status": "open",
+   "waitsFor": []
+  },
+  {
+   "text": "After open",
+   "owner": "you",
+   "after": "Gh#1",
+   "status": "blocked",
+   "waitsFor": [
+    "Gh#1"
+   ]
+  }
+ ],
+ "releases": [
+  {
+   "project": "Gh",
+   "lastTag": null,
+   "mergesSince": null,
+   "status": "missing"
+  }
+ ],
+ "file": "202649_2026-12-01-2026-12-07.json"
+}
