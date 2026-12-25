@@ -216,16 +216,27 @@ public static class BacklogsEndpoint
     }
 
     /// <summary>Marks an entry waiting when any of its dependencies is not met (<see cref="BacklogWaiting"/>), and
-    /// fills in its category from its story, read once through <see cref="StoryReader"/> from the source folder (a
-    /// GitHub entry, <paramref name="fromJson"/>, keeps the category of its JSON).</summary>
+    /// fills in its category and severity from its story, read once through <see cref="StoryReader"/> from the source
+    /// folder (a GitHub entry, <paramref name="fromJson"/>, keeps the category and severity of its JSON).</summary>
     private static List<BacklogEntry> WithWaiting(
         IReadOnlyList<BacklogEntry> entries, ProjectFolder project, BacklogWaiting waiting, bool fromJson)
     {
         return entries
-            .Select(entry => entry with
+            .Select(entry =>
             {
-                Waiting = waiting.IsWaiting(entry, project.Name),
-                Category = fromJson ? entry.Category : CategoryOf(project, entry),
+                bool isWaiting = waiting.IsWaiting(entry, project.Name);
+                if (fromJson)
+                {
+                    return entry with { Waiting = isWaiting };
+                }
+
+                string? story = StoryOf(project, entry);
+                return entry with
+                {
+                    Waiting = isWaiting,
+                    Category = StoryCategory.Parse(story),
+                    Severity = StorySeverity.Parse(story),
+                };
             })
             .ToList();
     }
@@ -234,6 +245,12 @@ public static class BacklogsEndpoint
     /// read.</summary>
     public static string? CategoryOf(ProjectFolder project, BacklogEntry entry)
     {
-        return entry.Number is null || entry.Story is null ? null : StoryCategory.Parse(StoryReader.Read(project, entry));
+        return StoryCategory.Parse(StoryOf(project, entry));
+    }
+
+    /// <summary>A numbered line's story text, or <c>null</c> for any other line or a story that can't be read.</summary>
+    private static string? StoryOf(ProjectFolder project, BacklogEntry entry)
+    {
+        return entry.Number is null || entry.Story is null ? null : StoryReader.Read(project, entry);
     }
 }
