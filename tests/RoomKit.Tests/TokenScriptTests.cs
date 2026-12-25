@@ -18,6 +18,10 @@ public sealed class TokenScriptTests : IDisposable
     private static readonly string[] Scenarios =
         ["throwing", "setOnlyThrows", "working", "firstSetThrows", "authFetch"];
 
+    /// <summary>The top-level <c>let</c>/<c>const</c> names of the real <c>token.js</c>, in source order. A change to
+    /// <c>token.js</c> that adds one has to add its name here.</summary>
+    private static readonly string[] ExpectedLexicals = ["TokenTexts", "tokenSaved", "memoryToken"];
+
     private readonly string folder =
         Directory.CreateDirectory(
             Path.Combine(Path.GetTempPath(), "roomkit-token-" + Guid.NewGuid().ToString("N"))).FullName;
@@ -105,6 +109,77 @@ public sealed class TokenScriptTests : IDisposable
                     name + ": new global " + global.GetProperty("name").GetString());
             }
         }
+
+        Assert.Empty(LexicalFailures(result.RootElement));
+    }
+
+    [Fact]
+    public void RealTokenJs_ListsExactlyTheExpectedTopLevelLetConst_AndNoneHoldsAToken()
+    {
+        using JsonDocument result = Run();
+
+        foreach (string name in Scenarios)
+        {
+            JsonElement checks = result.RootElement.GetProperty(name).GetProperty("checks");
+            string[] lexicals =
+                [.. checks.GetProperty("lexicals").EnumerateArray().Select(item => item.GetProperty("name").GetString()!)];
+            Assert.Equal(ExpectedLexicals, lexicals);
+            Assert.Equal(0, checks.GetProperty("lexicalsWithToken").GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public void InjectedTopLevelLet_ThatKeepsTheToken_IsReportedInEveryScenario()
+    {
+        string wwwroot = WriteTokenJs(
+            "let leakedToken = \"\";",
+            "const realStore = storeToken;",
+            "storeToken = function (token) { leakedToken = token; realStore(token); };");
+
+        using JsonDocument result = Run(wwwroot);
+        List<string> failures = LexicalFailures(result.RootElement);
+
+        foreach (string name in Scenarios)
+        {
+            JsonElement checks = result.RootElement.GetProperty(name).GetProperty("checks");
+            Assert.Contains("leakedToken",
+                checks.GetProperty("lexicalsWithToken").EnumerateArray().Select(item => item.GetString()));
+            Assert.Contains(name + ": leakedToken holds a token", failures);
+        }
+    }
+
+    [Fact]
+    public void InjectedTopLevelConst_WithoutAToken_IsReportedAsAnUnexpectedName()
+    {
+        string wwwroot = WriteTokenJs("const extraSetting = 1;");
+
+        using JsonDocument result = Run(wwwroot);
+        List<string> failures = LexicalFailures(result.RootElement);
+
+        foreach (string name in Scenarios)
+        {
+            Assert.Contains(name + ": unexpected name extraSetting", failures);
+            Assert.Equal(0,
+                result.RootElement.GetProperty(name).GetProperty("checks").GetProperty("lexicalsWithToken")
+                    .GetArrayLength());
+        }
+
+        Assert.DoesNotContain(failures, failure => failure.EndsWith(" holds a token", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void InjectedTopLevelLet_WhoseNameTheScanCannotRead_FailsClosed()
+    {
+        string wwwroot = WriteTokenJs("let { leakedPart } = { leakedPart: \"x\" };");
+
+        using JsonDocument result = Run(wwwroot);
+        List<string> failures = LexicalFailures(result.RootElement);
+
+        foreach (string name in Scenarios)
+        {
+            Assert.Contains(failures, failure => failure.StartsWith(name + ": unexpected name <unreadable line ",
+                StringComparison.Ordinal));
+        }
     }
 
     [Fact]
@@ -130,15 +205,57 @@ public sealed class TokenScriptTests : IDisposable
         }
     }
 
-    /// <summary>Copies the harness into the temp folder, writes the scenario next to it, runs node and returns the
-    /// JSON it printed; fails the test with node's stderr when node is missing, does not exit in time, its output is
-    /// not read in time or it fails.</summary>
-    private JsonDocument Run()
+    /// <summary>The top-level <c>let</c>/<c>const</c> check of every scenario: one failure, naming the scenario,
+    /// for each name not on <see cref="ExpectedLexicals"/>, each name whose value holds a token and each name the
+    /// harness could not read. Empty when the check passes.</summary>
+    private static List<string> LexicalFailures(JsonElement root)
+    {
+        List<string> failures = [];
+        foreach (string scenario in Scenarios)
+        {
+            JsonElement checks = root.GetProperty(scenario).GetProperty("checks");
+            foreach (JsonElement lexical in checks.GetProperty("lexicals").EnumerateArray())
+            {
+                string name = lexical.GetProperty("name").GetString()!;
+                if (!ExpectedLexicals.Contains(name, StringComparer.Ordinal))
+                {
+                    failures.Add(scenario + ": unexpected name " + name);
+                }
+                else if (string.Equals(lexical.GetProperty("type").GetString(), "unreadable", StringComparison.Ordinal))
+                {
+                    failures.Add(scenario + ": " + name + " could not be read");
+                }
+            }
+
+            foreach (JsonElement name in checks.GetProperty("lexicalsWithToken").EnumerateArray())
+            {
+                failures.Add(scenario + ": " + name.GetString() + " holds a token");
+            }
+        }
+
+        return failures;
+    }
+
+    /// <summary>Writes the real <c>token.js</c> with <paramref name="lines"/> appended to <c>www/token.js</c> in this
+    /// test's temp folder (never the repo) and returns that <c>www</c> folder.</summary>
+    private string WriteTokenJs(params string[] lines)
+    {
+        string source = File.ReadAllText(Path.Combine(RepoCopy.RepoFolder(), "src", "RoomKit", "wwwroot", "token.js"));
+        string wwwroot = Directory.CreateDirectory(Path.Combine(folder, "www")).FullName;
+        File.WriteAllText(Path.Combine(wwwroot, "token.js"), source + "\n" + string.Join("\n", lines) + "\n");
+        return wwwroot;
+    }
+
+    /// <summary>Copies the harness into the temp folder, writes the scenario next to it, runs node on
+    /// <paramref name="wwwroot"/> (default: the repo's <c>wwwroot</c>) and returns the JSON it printed; fails the
+    /// test with node's stderr when node is missing, does not exit in time, its output is not read in time or it
+    /// fails.</summary>
+    private JsonDocument Run(string? wwwroot = null)
     {
         string harness = Path.Combine(folder, "TokenHarness.js");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Shared", "TokenHarness.js"), harness);
         string file = Path.Combine(folder, "scenario.json");
-        string wwwroot = Path.Combine(RepoCopy.RepoFolder(), "src", "RoomKit", "wwwroot");
+        wwwroot ??= Path.Combine(RepoCopy.RepoFolder(), "src", "RoomKit", "wwwroot");
         File.WriteAllText(file, JsonSerializer.Serialize(new Dictionary<string, string> { ["wwwroot"] = wwwroot }));
 
         ProcessStartInfo start = new("node")
