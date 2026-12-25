@@ -5,7 +5,8 @@ namespace RoomKit.Tests;
 /// <summary>Checks the user-facing texts of the packaged Windows scripts as text, so it runs on every OS.</summary>
 public sealed class ScriptTextTests
 {
-    private const string Net = " Check the network and run the install again.";
+    private const string Net = " Check the network and try again.";
+    private const string Admin = " Ask the person who runs the room for help.";
     private const string Wait = " Wait a few minutes and try again.";
 
     private const string AppBlock = """
@@ -25,18 +26,18 @@ public sealed class ScriptTextTests
     [
         ("Invalid response.", Net),
         ("Expected a release list.", Wait),
-        ("Invalid release page size.", Wait),
-        ("Release list exceeds the scan limit.", Wait),
-        ("Unexpected release URL.", Wait),
-        ("Invalid release redirect.", Wait),
+        ("Invalid release page size.", Admin),
+        ("Release list exceeds the scan limit.", Admin),
+        ("Unexpected release URL.", Admin),
+        ("Invalid release redirect.", Admin),
         ("Download failed.", Net),
-        ("Download exceeds limit.", Wait),
-        ("Too many release redirects.", Wait),
-        ("Content exceeds limit.", Wait),
-        ("Release exceeds download limit.", Wait),
-        ("ZIP digest refused.", Wait),
-        ("Invalid release tag.", Wait),
-        ("Release verification failed.", Wait),
+        ("Download exceeds limit.", Admin),
+        ("Too many release redirects.", Admin),
+        ("Content exceeds limit.", Admin),
+        ("Release exceeds download limit.", Admin),
+        ("ZIP digest refused.", Admin),
+        ("Invalid release tag.", Admin),
+        ("Release verification failed.", Admin),
     ];
 
     private static readonly string[] Forbidden = ["http", "token", "roomkit", "controlroom"];
@@ -91,10 +92,25 @@ public sealed class ScriptTextTests
             }
         }
 
+        Assert.Equal(1, CountOrdinal(outside, Wait.TrimStart()));
+        Assert.Contains("'Expected a release list." + Wait + "'", outside, StringComparison.Ordinal);
+        Assert.DoesNotContain("run the install again", outside, StringComparison.Ordinal);
+
         Assert.Contains("return 'Installed and running.'", launch, StringComparison.Ordinal);
         Assert.Contains("return \"Installed but not running. Check the $TaskPrefix tasks in Task Scheduler.\"", launch, StringComparison.Ordinal);
         Assert.Contains("return 'Not installed.'", launch, StringComparison.Ordinal);
         Assert.DoesNotContain("Installed=", launch, StringComparison.Ordinal);
         Assert.DoesNotContain("Installed=", updater, StringComparison.Ordinal);
+    }
+
+    private static int CountOrdinal(string text, string value)
+    {
+        int count = 0;
+        for (int at = text.IndexOf(value, StringComparison.Ordinal); at >= 0; at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 }
