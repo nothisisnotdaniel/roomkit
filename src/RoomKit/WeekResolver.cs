@@ -386,7 +386,7 @@ internal sealed partial class WeekResolver
     }
 
     /// job.py: job_stage — the stage of a job with a state file in the root's jobs folder ("unreadable" when it
-    /// can't be read), or <c>null</c> without one.
+    /// can't be read), or <c>null</c> without one or when a folder of the jobs path below the root is a link.
     private string? JobStage(string id)
     {
         if (!JobIdPattern().IsMatch(id))
@@ -396,7 +396,7 @@ internal sealed partial class WeekResolver
 
         string folder = Path.Combine(JobsFolder(), id);
         string file = Path.Combine(folder, jobFiles.StateFile);
-        if (!LExists(file))
+        if (!IsUnlinkedBelow(root, jobFiles.JobsFolder.Split('/')) || !LExists(file))
         {
             return null;
         }
@@ -406,11 +406,17 @@ internal sealed partial class WeekResolver
     }
 
     /// job.py: job_states / job_folders — every readable job state of the root's jobs folder, by folder name; dot
-    /// names, links and anything but a folder are skipped.
+    /// names, links and anything but a folder are skipped, and none is read when a folder of the jobs path below the
+    /// root is a link (<see cref="IsUnlinkedBelow"/>).
     private List<JsonObject> JobStates()
     {
         string folder = JobsFolder();
         reads.Before(folder);
+        if (!IsUnlinkedBelow(root, jobFiles.JobsFolder.Split('/')))
+        {
+            return [];
+        }
+
         List<string> names;
         try
         {
@@ -443,10 +449,17 @@ internal sealed partial class WeekResolver
 
     /// job.py: read_job_state — a job folder's state file as an object (strict UTF-8, at most 1 MiB, not a link),
     /// or <c>null</c>. The file is read relative to the opened folder (<see cref="SafeFileReader.ReadBytesAt(string,
-    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed.
+    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed,
+    /// and the folders of the jobs path below the root are checked again right before it (<see
+    /// cref="IsUnlinkedBelow"/>): a factory or jobs folder swapped for a link since the listing gives <c>null</c>.
     private JsonObject? ReadJobState(string folder)
     {
         reads.Before(Path.Combine(folder, jobFiles.StateFile));
+        if (!IsUnlinkedBelow(root, jobFiles.JobsFolder.Split('/')))
+        {
+            return null;
+        }
+
         byte[]? data = SafeFileReader.ReadBytesAt(folder, jobFiles.StateFile, StateFileMax);
         if (data is null || data.Length == 0)
         {
@@ -809,6 +822,24 @@ internal sealed partial class WeekResolver
         {
             return false;
         }
+    }
+
+    /// <summary>Whether each folder of the jobs path below the root (<c>&lt;root&gt;/factory</c> and
+    /// <c>&lt;root&gt;/factory/jobs</c> for the default <c>factory/jobs</c>) is a folder and no link or reparse point
+    /// (<see cref="IsUnlinked"/>); the root itself may be a link.</summary>
+    internal static bool IsUnlinkedBelow(string root, IEnumerable<string> parts)
+    {
+        string path = root;
+        foreach (string part in parts)
+        {
+            path = Path.Combine(path, part);
+            if (!IsUnlinked(path, PathKind.Directory))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary><c>os.path.lexists</c>: anything at the path, a dangling link too.</summary>

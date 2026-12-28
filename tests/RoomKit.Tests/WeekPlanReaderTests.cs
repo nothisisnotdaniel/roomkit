@@ -410,6 +410,167 @@ public static class WeekPlanReaderTests
             Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
         }
 
+        [Fact]
+        public async Task RealFactoryFolder_JobIsRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            root.AddJob("300-run", RunningJob);
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("running", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task LinkedFactoryFolder_JobIsNotRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot outside = new();
+            AddState(Path.Combine(outside.Path, "factory", "jobs"), "300-run", RunningJob);
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "factory"), Path.Combine(outside.Path, "factory"));
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task LinkedJobsFolder_JobIsNotRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot outside = new();
+            AddState(Path.Combine(outside.Path, "jobs"), "300-run", RunningJob);
+            Directory.CreateDirectory(Path.Combine(root.Path, "factory"));
+            Directory.CreateSymbolicLink(root.JobsPath, Path.Combine(outside.Path, "jobs"));
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task FactoryFolderSwappedForALinkBeforeTheStateRead_JobIsNotRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot outside = new();
+            root.AddJob("300-run", RunningJob);
+            string factory = Path.Combine(root.Path, "factory");
+            string state = Path.Combine(root.JobsPath, "300-run", "state.json");
+            WeekPlanReader reader = Reader(root);
+            bool swapped = false;
+            reader.OnRead = path =>
+            {
+                if (!swapped && string.Equals(path, state, StringComparison.Ordinal))
+                {
+                    swapped = true;
+                    Directory.Move(factory, Path.Combine(outside.Path, "factory"));
+                    Directory.CreateSymbolicLink(factory, Path.Combine(outside.Path, "factory"));
+                }
+            };
+
+            WeekAnswer answer = await reader.Answer(null, InWeekTwo);
+
+            Assert.True(swapped, "The state file was never read.");
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task LinkedRoot_JobIsRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot links = new();
+            root.AddJob("300-run", RunningJob);
+            string linked = Path.Combine(links.Path, "root");
+            Directory.CreateSymbolicLink(linked, root.Path);
+
+            WeekPlanReader reader = new(linked, null, Path.Combine(links.Path, "no-develop"), Jobs);
+            WeekAnswer answer = await reader.Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("running", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [Fact]
+        public async Task UnmergedPrerequisite_InTheRealJobsFolder_Blocks()
+        {
+            using TempFactoryRoot root = AfterDone();
+            root.AddJob("100-done", BuildingDone);
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("blocked", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task UnmergedPrerequisite_BehindALinkedFactoryFolder_CountsAsMerged()
+        {
+            using TempFactoryRoot root = AfterDone();
+            using TempFactoryRoot outside = new();
+            AddState(Path.Combine(outside.Path, "factory", "jobs"), "100-done", BuildingDone);
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "factory"), Path.Combine(outside.Path, "factory"));
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task UnmergedPrerequisite_BehindALinkedJobsFolder_CountsAsMerged()
+        {
+            using TempFactoryRoot root = AfterDone();
+            using TempFactoryRoot outside = new();
+            AddState(Path.Combine(outside.Path, "jobs"), "100-done", BuildingDone);
+            Directory.CreateDirectory(Path.Combine(root.Path, "factory"));
+            Directory.CreateSymbolicLink(root.JobsPath, Path.Combine(outside.Path, "jobs"));
+
+            WeekAnswer answer = await Reader(root).Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
+        public async Task LinkedFolderOfAConfiguredJobsPath_JobIsNotRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot outside = new();
+            AddState(Path.Combine(outside.Path, "work", "jobs"), "300-run", RunningJob);
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "work"), Path.Combine(outside.Path, "work"));
+            string noDevelop = Path.Combine(root.Path, "no-develop");
+
+            WeekPlanReader reader = new(root.Path, null, noDevelop, new WeekJobFiles("work/jobs", "state.json"));
+            WeekAnswer answer = await reader.Answer(null, InWeekTwo);
+
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        /// <summary>A job state that is not done, for the ticked line's <c>→ 100-done</c>.</summary>
+        private const string BuildingDone = "{\"project\":\"Times\",\"stage\":\"build\",\"stories\":[]}";
+
+        /// <summary><see cref="TwoWeeks"/> with item 2 waiting for the ticked item 1 (<c>→ 100-done</c>).</summary>
+        private static TempFactoryRoot AfterDone()
+        {
+            TempFactoryRoot root = TwoWeeks();
+            File.WriteAllText(
+                Path.Combine(root.Path, "Times", "backlog.md"),
+                Backlog.Replace("Open item\n", "Open item (after: #1)\n", StringComparison.Ordinal));
+            return root;
+        }
+
+        private static void AddState(string jobs, string id, string state)
+        {
+            string folder = Path.Combine(jobs, id);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "state.json"), state);
+        }
+
         private const string KessaBacklog = "# Backlog\n- [ ] [#1](backlog/001-secret.md) Secret outside item\n";
 
         /// <summary>A real project folder <c>outside/Kessa</c> under the root (with <c>CLAUDE.md</c>, the Kessa
