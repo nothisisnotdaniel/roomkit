@@ -84,3 +84,4 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
 
 ## Docs
 - `docs/decisions/README.md`: the index of the decision records (`docs/decisions/NNN-<slug>.md`) that `/factory grill` writes; read the records whose item or topic your job touches.
+- `docs/security-checklist.md`: the security points every spec and build of this project is checked against.
