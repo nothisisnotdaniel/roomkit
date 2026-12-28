@@ -1,6 +1,6 @@
 # 002 Job records are not read through a linked factory folder
 
-Status: accepted
+Status: done
 From: RoomKit #57, 2026-12-27
 
 ## Context

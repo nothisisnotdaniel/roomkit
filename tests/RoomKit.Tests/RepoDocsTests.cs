@@ -118,6 +118,25 @@ public sealed class RepoDocsTests
     }
 
     [Fact]
+    public void Docs_WeekSafeReadsAndEstimates_NameTheLinkedFactoryFolder()
+    {
+        string docs = Read(Path.Combine("docs", "roomkit.md"));
+        string week = Flat(Section(docs, "Weekly plans"));
+        int safe = week.IndexOf("Safe reads:", StringComparison.Ordinal);
+        Assert.True(safe >= 0, "the Weekly plans section has no Safe reads paragraph");
+        string estimates = Flat(Section(docs, "Estimates"));
+        int choice = estimates.IndexOf("- By choice, unlike job.py:", StringComparison.Ordinal);
+        Assert.True(choice >= 0, "the Estimates section has no By choice line");
+        int choiceEnd = estimates.IndexOf(" - ", choice + 1, StringComparison.Ordinal);
+
+        Assert.Contains("a linked factory folder (`<root>/factory`)", week[safe..], StringComparison.Ordinal);
+        Assert.Contains("a linked jobs folder (`<root>/factory/jobs`)", week[safe..], StringComparison.Ordinal);
+        string line = choiceEnd < 0 ? estimates[choice..] : estimates[choice..choiceEnd];
+        Assert.Contains("a linked factory folder (`<root>/factory`", line, StringComparison.Ordinal);
+        Assert.Contains("jobs folder", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Docs_NameLastCheck_ItsFormatAndNullCases()
     {
         string docs = Read(Path.Combine("docs", "roomkit.md"));

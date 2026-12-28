@@ -349,14 +349,16 @@ return answer.Response is null
 
 Safe reads: every file is checked with `lstat` and read through `SafeFileReader`, never through a link or from a
 FIFO: the plan (at most 1 MiB), each referenced `backlog.md` (at most 4 MiB; anything else there fails the week),
-`<root>/factory/projects.json` (at most 64 KiB) and each job state (at most 1 MiB; a linked one is skipped). Per
-release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`, then
-`rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without a
-tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice, unlike
-job.py: without a snapshot a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a
-records clone are not read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is
-never followed, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its
-plan refs and release lines are `missing`.
+`<root>/factory/projects.json` (at most 64 KiB) and each job state (at most 1 MiB; a linked one is skipped, and none
+is read through a linked factory folder (`<root>/factory`) or a linked jobs folder (`<root>/factory/jobs`), or any
+linked folder of a configured jobs path below the root: such a task counts as having no job, and such a prerequisite
+as merged). Per release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`,
+then `rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without
+a tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice,
+unlike job.py: without a snapshot a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only
+in a records clone are not read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap
+file is never followed, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no
+project: its plan refs and release lines are `missing`.
 
 ## Estimates
 
@@ -386,10 +388,11 @@ unnumbered entries, every entry while the setting is off, and an item without an
 - The estimates are kept between requests and built again only when the stat (no link followed) of a job folder,
   a state file, `records.json`, a project folder's `CLAUDE.md`, `backlog.md` or `backlog/*.md`, or a GitHub
   backlog's state or stories changes.
-- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked jobs folder, job
-  folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of
-  the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16
-  code unit, and a token sum must fit in 64 bits.
+- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked factory folder
+  (`<root>/factory`, or any folder of a configured jobs path below the root), jobs folder, job folder, state file,
+  story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of the basic plane only,
+  a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16 code unit, and a token sum
+  must fit in 64 bits.
 
 The test data in `tests/RoomKit.Tests/EstimateCases/` is job.py's own output (`EstimateParityTests`);
 `EstimateLiveTests` runs the factory's current `job.py estimate` on the same cases when a factory root is on the

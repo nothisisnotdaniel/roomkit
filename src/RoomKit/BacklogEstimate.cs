@@ -478,6 +478,8 @@ internal sealed partial class EstimateReader
 
     private readonly string stateFile;
 
+    private readonly string[] jobsParts;
+
     private readonly string recordsClone;
 
     private readonly string developDir;
@@ -496,7 +498,8 @@ internal sealed partial class EstimateReader
         string root, string jobsFolder, string stateFile, string? recordsDir, string? developDir, GithubBacklogs github)
     {
         this.root = Path.TrimEndingDirectorySeparator(root);
-        this.jobsFolder = Path.Combine([this.root, .. jobsFolder.Split('/')]);
+        jobsParts = jobsFolder.Split('/');
+        this.jobsFolder = Path.Combine([this.root, .. jobsParts]);
         this.stateFile = stateFile;
         recordsClone = string.IsNullOrEmpty(recordsDir) ? this.root + "-factory-records" : recordsDir;
         this.developDir = WeekResolver.DevelopDir(this.root, developDir);
@@ -583,10 +586,11 @@ internal sealed partial class EstimateReader
         return [.. found.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => (pair.Key, pair.Value))];
     }
 
-    /// <summary>The root's jobs folder when it is a folder and no link, else <c>null</c>.</summary>
+    /// <summary>The root's jobs folder when it and every folder of its path below the root (<c>factory</c> for the
+    /// default <c>factory/jobs</c>) is a folder and no link, else <c>null</c>; the root itself may be a link.</summary>
     public string? RootJobs()
     {
-        return WeekResolver.IsUnlinked(jobsFolder, PathKind.Directory) ? jobsFolder : null;
+        return WeekResolver.IsUnlinkedBelow(root, jobsParts) ? jobsFolder : null;
     }
 
     /// job.py: records_jobs / records_config — the records clone's <c>&lt;folder&gt;/jobs</c> from a valid
