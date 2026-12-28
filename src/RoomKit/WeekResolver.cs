@@ -449,10 +449,17 @@ internal sealed partial class WeekResolver
 
     /// job.py: read_job_state — a job folder's state file as an object (strict UTF-8, at most 1 MiB, not a link),
     /// or <c>null</c>. The file is read relative to the opened folder (<see cref="SafeFileReader.ReadBytesAt(string,
-    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed.
+    /// string, long)"/>), so a folder swapped for a link after the check in <see cref="JobStates"/> is not followed,
+    /// and the folders of the jobs path below the root are checked again right before it (<see
+    /// cref="IsUnlinkedBelow"/>): a factory or jobs folder swapped for a link since the listing gives <c>null</c>.
     private JsonObject? ReadJobState(string folder)
     {
         reads.Before(Path.Combine(folder, jobFiles.StateFile));
+        if (!IsUnlinkedBelow(root, jobFiles.JobsFolder.Split('/')))
+        {
+            return null;
+        }
+
         byte[]? data = SafeFileReader.ReadBytesAt(folder, jobFiles.StateFile, StateFileMax);
         if (data is null || data.Length == 0)
         {

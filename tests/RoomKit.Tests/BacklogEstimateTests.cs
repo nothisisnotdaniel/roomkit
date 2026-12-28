@@ -328,6 +328,41 @@ public sealed class BacklogEstimateTests : IDisposable
     }
 
     [UnixFact]
+    public void FactoryFolderSwappedForALinkAfterTheListing_IsNotRead()
+    {
+        using TempFactoryRoot outside = new();
+        string factory = Path.Combine(root.Path, "factory");
+        EstimateCacheTests.WriteJob(Path.Combine(factory, "jobs"), "real", "2026-03-01T10:10:00Z");
+        EstimateReader reader = Reader();
+        List<(string Id, string Folder)> folders = reader.JobFolders();
+        Assert.Single(folders);
+
+        Directory.Move(factory, Path.Combine(outside.Path, "factory"));
+        Directory.CreateSymbolicLink(factory, Path.Combine(outside.Path, "factory"));
+
+        Assert.Empty(reader.History(folders));
+    }
+
+    [UnixFact]
+    public void JobsFolderSwappedForALinkAfterTheListing_RecordsCloneJobStillCounts()
+    {
+        using TempFactoryRoot outside = new();
+        using TempFactoryRoot records = new();
+        string factory = Path.Combine(root.Path, "factory");
+        string jobs = Path.Combine(factory, "jobs");
+        EstimateCacheTests.WriteJob(jobs, "real", "2026-03-01T10:10:00Z");
+        WriteRecords(factory, records.Path, "r1");
+        EstimateReader reader = Reader(records.Path);
+        List<(string Id, string Folder)> folders = reader.JobFolders();
+        Assert.Equal(2, folders.Count);
+
+        Directory.Move(jobs, Path.Combine(outside.Path, "jobs"));
+        Directory.CreateSymbolicLink(jobs, Path.Combine(outside.Path, "jobs"));
+
+        Assert.Single(reader.History(folders));
+    }
+
+    [UnixFact]
     public void LinkedRoot_JobsAreRead()
     {
         using TempFactoryRoot links = new();

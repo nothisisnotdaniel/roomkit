@@ -452,6 +452,33 @@ public static class WeekPlanReaderTests
         }
 
         [UnixFact]
+        public async Task FactoryFolderSwappedForALinkBeforeTheStateRead_JobIsNotRead()
+        {
+            using TempFactoryRoot root = TwoWeeks();
+            using TempFactoryRoot outside = new();
+            root.AddJob("300-run", RunningJob);
+            string factory = Path.Combine(root.Path, "factory");
+            string state = Path.Combine(root.JobsPath, "300-run", "state.json");
+            WeekPlanReader reader = Reader(root);
+            bool swapped = false;
+            reader.OnRead = path =>
+            {
+                if (!swapped && string.Equals(path, state, StringComparison.Ordinal))
+                {
+                    swapped = true;
+                    Directory.Move(factory, Path.Combine(outside.Path, "factory"));
+                    Directory.CreateSymbolicLink(factory, Path.Combine(outside.Path, "factory"));
+                }
+            };
+
+            WeekAnswer answer = await reader.Answer(null, InWeekTwo);
+
+            Assert.True(swapped, "The state file was never read.");
+            Assert.Equal(200, answer.StatusCode);
+            Assert.Equal("open", answer.Response!.Plan!.Tasks[0].Status);
+        }
+
+        [UnixFact]
         public async Task LinkedRoot_JobIsRead()
         {
             using TempFactoryRoot root = TwoWeeks();
