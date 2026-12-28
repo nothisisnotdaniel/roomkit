@@ -388,11 +388,11 @@ unnumbered entries, every entry while the setting is off, and an item without an
 - The estimates are kept between requests and built again only when the stat (no link followed) of a job folder,
   a state file, `records.json`, a project folder's `CLAUDE.md`, `backlog.md` or `backlog/*.md`, or a GitHub
   backlog's state or stories changes.
-- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked factory folder
-  (`<root>/factory`, or any folder of a configured jobs path below the root), jobs folder, job folder, state file,
-  story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of the basic plane only,
-  a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16 code unit, and a token sum
-  must fit in 64 bits.
+- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, job records are never read
+  through a linked factory folder (`<root>/factory`), jobs folder or other folder of a configured jobs path below
+  the root, a linked job folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed,
+  stamps take digits of the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names
+  sort by UTF-16 code unit, and a token sum must fit in 64 bits.
 
 The test data in `tests/RoomKit.Tests/EstimateCases/` is job.py's own output (`EstimateParityTests`);
 `EstimateLiveTests` runs the factory's current `job.py estimate` on the same cases when a factory root is on the
