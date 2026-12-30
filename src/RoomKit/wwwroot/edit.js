@@ -1,11 +1,11 @@
 "use strict";
 
-// Backlog editing: per-project edit mode (approve, drop a [?] or [ ] line, move by drag or arrow keys, to top, edit
-// title, add with an optional category, the auto stop line), the story editor, Add note, the story's Category select
-// and Done of a [h] story. Every change is one POST to /api/backlog/change through authFetch with the version the view
-// loaded. The notices are fixed texts; the only server text shown is a refusal's message string (job.py's cleaned last
-// stderr line for a GitHub backlog), capped and set through textContent. Uses element() and the views' reload functions
-// from app.js at call time.
+// Backlog editing: per-project edit mode (approve, drop a [?], [ ] or [h] line, move by drag or arrow keys, to top,
+// edit title, add with an optional category, the auto stop line), the story editor, Add note, the story's Category
+// select, Approve and Drop of a [?] story, and Done and Drop of a [h] story. Every change is one POST to
+// /api/backlog/change through authFetch with the version the view loaded. The notices are fixed texts; the only server
+// text shown is a refusal's message string (job.py's cleaned last stderr line for a GitHub backlog), capped and set
+// through textContent. Uses element() and the views' reload functions from app.js at call time.
 
 const EditTexts = {
   edit: "Edit",
@@ -37,6 +37,7 @@ const EditTexts = {
   dismiss: "Close",
   confirmDrop: "Drop this proposal? Its line and story file are removed in one commit.",
   confirmDropApproved: "Drop this approved item? Its line and story file are removed in one commit.",
+  confirmDropUser: "Drop this task? It is removed from the backlog and not marked as done.",
   moveStop: "Move stop line",
   removeStop: "Remove stop line",
   stopAfter: "Stop after this",
@@ -95,6 +96,13 @@ function waitedOnText(data) {
     ? "Item " + names + " waits for this one (after:). Change or drop " + names + " first. Nothing was changed."
     : "Items " + names + " wait for this one (after:). Change or drop them first. Nothing was changed.";
 }
+
+// The confirm text of Drop in the edit row, by the line's mark; a mark that is not here has no Drop.
+const DropQuestions = new Map([
+  ["?", EditTexts.confirmDrop],
+  [" ", EditTexts.confirmDropApproved],
+  ["h", EditTexts.confirmDropUser],
+]);
 
 // Projects in edit mode survive a reload of the list.
 const editingProjects = new Set();
@@ -222,8 +230,8 @@ function editRow(projectName, version, entry) {
   if (mark === "?") {
     row.appendChild(named(editButton(EditTexts.approve, "edit-primary", () => send({ action: "approve" }))));
   }
-  if (mark === "?" || mark === " ") {
-    const question = mark === "?" ? EditTexts.confirmDrop : EditTexts.confirmDropApproved;
+  const question = DropQuestions.get(mark);
+  if (question !== undefined) {
     row.appendChild(named(editButton(EditTexts.drop, "edit-danger", () => {
       if (confirm(question)) {
         send({ action: "drop" });
@@ -807,12 +815,12 @@ function storyFormOpen() {
   return document.querySelector("#story .edit-story-form, #story .add-note-form") !== null;
 }
 
-// Shows or hides the story bar buttons, so Edit story and Add note are never open at once and Approve, Drop and Done
-// are never tapped while one of them is open.
+// Shows or hides the story bar buttons, so Edit story and Add note are never open at once and Approve, Done and either
+// Drop are never tapped while one of them is open.
 function showStoryButtons(visible) {
   for (const button of document.querySelectorAll(
     "#story .edit-story-button, #story .add-note-button, #story .story-category, #story .story-approve-button, "
-    + "#story .story-drop-button, #story .story-done-button")) {
+    + "#story .story-drop-button, #story .story-done-button, #story .story-drop-user-button")) {
     button.hidden = !visible;
   }
 }
@@ -901,8 +909,8 @@ function storyNoteButton(target, data, reload) {
 let storyDecisionRequest = 0;
 
 // The status chip, the position, Approve and Drop in the story bar only while the item's backlog line is a [?]
-// line, and Done only while it is a [h] line. Called after the story is shown and after a live refresh: buttons that
-// should stay are kept as they are (focus stays on them).
+// line, and Done and its own Drop only while it is a [h] line. Called after the story is shown and after a live
+// refresh: buttons that should stay are kept as they are (focus stays on them).
 async function showStoryDecision(target, data) {
   const number = asNumber(data && data.number);
   storyDecisionRequest += 1;
@@ -1041,12 +1049,12 @@ function storyCategoryControl(target, data) {
 function storyDecisionButtons(target, number) {
   const subject = "#" + number;
   const approve = editButton(EditTexts.approve, "edit-primary story-approve-button", () => {
-    decideStory(target, number, "approve");
+    decideStory(target, number, "approve", "approval");
   });
   approve.setAttribute("aria-label", EditTexts.approve + " " + subject);
   const drop = editButton(EditTexts.drop, "edit-danger story-drop-button", () => {
     if (confirm(EditTexts.confirmDrop)) {
-      decideStory(target, number, "drop");
+      decideStory(target, number, "drop", "approval");
     }
   });
   drop.setAttribute("aria-label", EditTexts.drop + " " + subject);
@@ -1056,9 +1064,10 @@ function storyDecisionButtons(target, number) {
   return [approve, drop];
 }
 
-// Sends approve or drop with the version and line of the item as the server sees it at the tap, through sendChange.
-// After either one succeeds the view closes (#128); a failed one stays on the story with its error.
-async function decideStory(target, number, action) {
+// Sends approve or drop with the version and line of the item as the server sees it at the tap, through sendChange;
+// nothing is sent when the item is no longer in the group (approval or user) its button was shown for. After either
+// one succeeds the view closes (#128); a failed one stays on the story with its error.
+async function decideStory(target, number, action, group) {
   if (changeBusy || storyFormOpen()) {
     return;
   }
@@ -1071,7 +1080,7 @@ async function decideStory(target, number, action) {
     }
     return;
   }
-  if (found === null || found.group !== "approval") {
+  if (found === null || found.group !== group) {
     showEditNotice(ChangeErrors.changed, true);
     loadStory(target);
     return;
@@ -1083,19 +1092,32 @@ async function decideStory(target, number, action) {
   leaveDecidedStory();
 }
 
-// Done in the story bar only while the item's line is a [h] line (group user), after Edit story, Add note and the
-// Category select; a shown button is kept as it is (focus stays on it), else removed.
+// Done and Drop in the story bar only while the item's line is a [h] line (group user), after Edit story, Add note and
+// the Category select; shown buttons are kept as they are (focus stays on them), else removed. This Drop has its own
+// class, so the Drop of a [?] line, with its other confirm text, is never kept in its place.
 function showStoryDone(bar, target, number, found) {
-  const old = bar.querySelector(".story-done-button");
+  const shown = bar.querySelectorAll(".story-done-button, .story-drop-user-button");
   if (found === null || found.group !== "user") {
-    if (old !== null) {
-      old.remove();
+    for (const button of shown) {
+      button.remove();
     }
     return;
   }
-  if (old === null) {
-    bar.appendChild(storyDoneButton(target, number));
+  if (shown.length === 0) {
+    bar.append(storyDoneButton(target, number), storyDropUserButton(target, number));
   }
+}
+
+// The Drop button of a [h] story, named for screen readers by number; hidden while Edit story or Add note is open.
+function storyDropUserButton(target, number) {
+  const drop = editButton(EditTexts.drop, "edit-danger story-drop-user-button", () => {
+    if (confirm(EditTexts.confirmDropUser)) {
+      decideStory(target, number, "drop", "user");
+    }
+  });
+  drop.setAttribute("aria-label", EditTexts.drop + " #" + number);
+  drop.hidden = storyFormOpen();
+  return drop;
 }
 
 // The Done button, named for screen readers by number; hidden while Edit story or Add note is open.

@@ -137,6 +137,25 @@ public sealed class RepoDocsTests
     }
 
     [Fact]
+    public void Docs_DropAndItemWrites_NameTheUserItem()
+    {
+        string module = Flat(Section(Read(Path.Combine("docs", "roomkit.md")), "Factory module"));
+        int drop = module.IndexOf("- The `drop` action of `/api/backlog/change`", StringComparison.Ordinal);
+        Assert.True(drop >= 0, "the Factory module section has no drop paragraph");
+        int dropEnd = module.IndexOf(" - `BacklogEntry.Severity`", drop, StringComparison.Ordinal);
+        Assert.True(dropEnd >= 0, "the drop paragraph has no end");
+        string paragraph = module[drop..dropEnd];
+
+        Assert.Contains("removes a `[?]`, `[ ]` or `[h]` line", paragraph, StringComparison.Ordinal);
+        Assert.Contains("Drop shows on `[?]`, `[ ]` and `[h]` rows", paragraph, StringComparison.Ordinal);
+        Assert.Contains("next to Done in the story of a `[h]` item", paragraph, StringComparison.Ordinal);
+        int writes = module.IndexOf("- Item writes (", StringComparison.Ordinal);
+        Assert.True(writes >= 0, "the Factory module section has no Item writes paragraph");
+        Assert.Contains(
+            "`drop` on a `[ ]`, `[?]` or `[h]` row `backlog drop --project=P N`", module[writes..], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Docs_NameLastCheck_ItsFormatAndNullCases()
     {
         string docs = Read(Path.Combine("docs", "roomkit.md"));

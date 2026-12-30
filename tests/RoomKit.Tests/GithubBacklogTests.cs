@@ -477,6 +477,7 @@ public sealed class GithubBacklogTests : IDisposable
         { "done", "\"line\":2", "backlog|done|--project=Gamma|12", null },
         { "drop", "\"line\":5", "backlog|drop|--project=Gamma|15", null },
         { "drop", "\"line\":4", "backlog|drop|--project=Gamma|14", null },
+        { "drop", "\"line\":2", "backlog|drop|--project=Gamma|12", null }, // [h]
         { "title", "\"line\":0,\"title\":\" -x New title \"", "backlog|title|--project=Gamma|10|--|-x New title", null },
         { "title", "\"line\":2,\"title\":\"--help\"", "backlog|title|--project=Gamma|12|--|--help", null },
         {
@@ -556,7 +557,6 @@ public sealed class GithubBacklogTests : IDisposable
         { "approve", "\"line\":9" }, // no row
         { "done", "\"line\":0" },
         { "done", "\"line\":3" }, // [x]
-        { "drop", "\"line\":2" }, // [h]
         { "drop", "\"line\":3" }, // [x]
         { "drop", "\"line\":6" },
         { "title", "\"line\":3,\"title\":\"New\"" },
@@ -626,6 +626,25 @@ public sealed class GithubBacklogTests : IDisposable
         using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("waited_on", json.RootElement.GetProperty("error").GetString());
         Assert.Equal(waiting, json.RootElement.GetProperty("waiting").EnumerateArray().Select(number => number.GetInt32()));
+        Assert.Empty(factory.JobPy.Writes);
+    }
+
+    [Fact]
+    public async Task Drop_OfAUserItemAnotherWaitsFor_IsWaitedOnAndRunsNothing()
+    {
+        string items = Item(12, "h", "Twelve") + "," + Item(13, "x", "Thirteen", after: "#12") + ","
+            + Item(14, " ", "Fourteen", after: "#12");
+        await using SampleServerFactory factory = new(root.Path);
+        factory.JobPy.Respond = Show(Json(items, "null"));
+        HttpClient client = await Started(factory);
+        string version = (await Entry(client, Project)).GetProperty("version").GetString()!;
+
+        using HttpResponseMessage response = await Edit(client, version, "drop", "\"line\":0");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("waited_on", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal([14], json.RootElement.GetProperty("waiting").EnumerateArray().Select(number => number.GetInt32()));
         Assert.Empty(factory.JobPy.Writes);
     }
 

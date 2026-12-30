@@ -19,12 +19,13 @@
     <Using Include="RoomKit" />
   </ItemGroup>
 
-  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests, TokenScriptTests, HostRefusedScriptTests,
-       SearchScriptTests and SearchProjectScriptTests run these harnesses with node. -->
+  <!-- HostHooksScriptTests, BadgeScriptTests, EditRowScriptTests, StoryDropScriptTests, TokenScriptTests,
+       HostRefusedScriptTests, SearchScriptTests and SearchProjectScriptTests run these harnesses with node. -->
   <ItemGroup>
     <None Update="Shared\HostHooksHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\BadgeHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\EditRowHarness.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Shared\StoryDropHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\TokenHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\HostRefusedHarness.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Shared\SearchHarness.js" CopyToOutputDirectory="PreserveNewest" />
