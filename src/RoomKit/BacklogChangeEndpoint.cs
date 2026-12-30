@@ -1112,11 +1112,12 @@ internal static class GithubChange
         }
     }
 
-    /// <summary>Drops a <c>[ ]</c> or <c>[?]</c> item, refused as <c>409 waited_on</c> while another item that is not
-    /// <c>[x]</c> has <c>#N</c> or <c>P#N</c> (the project name ignoring case) in its <c>After</c>.</summary>
+    /// <summary>Drops a <c>[ ]</c>, <c>[?]</c> or <c>[h]</c> item, refused as <c>409 waited_on</c> while another item
+    /// that is not <c>[x]</c> has <c>#N</c> or <c>P#N</c> (the project name ignoring case) in its
+    /// <c>After</c>.</summary>
     private static GithubPlan Drop(string project, List<BacklogEntry> rows, BacklogEntry? item)
     {
-        if (item is not { Mark: " " or "?" })
+        if (item is not { Mark: " " or "?" or "h" })
         {
             return GithubPlan.Invalid;
         }

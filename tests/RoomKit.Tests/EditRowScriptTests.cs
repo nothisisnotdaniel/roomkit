@@ -21,20 +21,22 @@ public sealed class EditRowScriptTests : IDisposable
         Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "roomkit-edit-row-" + Guid.NewGuid().ToString("N"))).FullName;
 
     [Fact]
-    public void EditRow_ShowsDropOnProposedAndApprovedLines_ApproveOnlyOnProposed()
+    public void EditRow_ShowsDropOnProposedApprovedAndUserLines_ApproveOnlyOnProposed()
     {
         using JsonDocument result = Run();
         JsonElement rows = result.RootElement.GetProperty("rows");
 
         Assert.Equal(["Approve", "Drop", "To top", "Edit title"], Texts(rows.GetProperty("proposed")));
         Assert.Equal(["Drop", "To top", "Edit title"], Texts(rows.GetProperty("approved")));
-        Assert.DoesNotContain("Drop", Texts(rows.GetProperty("user")));
-        Assert.DoesNotContain("Approve", Texts(rows.GetProperty("user")));
+        Assert.Equal(["Drop", "To top", "Edit title"], Texts(rows.GetProperty("user")));
         Assert.Equal(JsonValueKind.Null, rows.GetProperty("done").ValueKind);
 
-        JsonElement drop = rows.GetProperty("approved").EnumerateArray().First();
-        Assert.Equal("Drop #7", drop.GetProperty("label").GetString());
-        Assert.Contains("edit-danger", drop.GetProperty("className").GetString(), StringComparison.Ordinal);
+        foreach (string name in new[] { "approved", "user" })
+        {
+            JsonElement drop = rows.GetProperty(name).EnumerateArray().First();
+            Assert.Equal("Drop #7", drop.GetProperty("label").GetString());
+            Assert.Contains("edit-danger", drop.GetProperty("className").GetString(), StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -48,11 +50,13 @@ public sealed class EditRowScriptTests : IDisposable
             texts.GetProperty("confirmDropApproved").GetString());
         string approved = texts.GetProperty("confirmDropApproved").GetString()!;
         string proposed = texts.GetProperty("confirmDrop").GetString()!;
+        Assert.Equal("Drop this proposal? Its line and story file are removed in one commit.", proposed);
+        const string User = "Drop this task? It is removed from the backlog and not marked as done.";
 
         foreach ((string name, string text, bool sent) in new[]
         {
-            ("approvedNo", approved, false), ("proposedNo", proposed, false),
-            ("proposedYes", proposed, true), ("approvedYes", approved, true),
+            ("approvedNo", approved, false), ("proposedNo", proposed, false), ("userNo", User, false),
+            ("proposedYes", proposed, true), ("approvedYes", approved, true), ("userYes", User, true),
         })
         {
             JsonElement click = root.GetProperty(name);

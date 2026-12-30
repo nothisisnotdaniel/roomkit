@@ -177,6 +177,8 @@ async function clickDrop(mark, answer, reply) {
     rows: { proposed: buttons(row("?")), approved: buttons(row(" ")), user: buttons(row("h")), done: buttons(row("x")) },
     approvedNo: await clickDrop(" ", false, null),
     proposedNo: await clickDrop("?", false, null),
+    userNo: await clickDrop("h", false, null),
+    userYes: await clickDrop("h", true, { status: 200, body: { committed: true, pushed: false, version: "v2" } }),
     proposedYes: await clickDrop("?", true, { status: 200, body: { committed: true, pushed: false, version: "v2" } }),
     approvedYes: await clickDrop(" ", true, { status: 409, body: { error: "waited_on", detail: "server text" } }),
   };
