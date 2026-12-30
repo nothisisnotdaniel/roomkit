@@ -478,6 +478,8 @@ internal sealed partial class EstimateReader
 
     private readonly string stateFile;
 
+    private readonly string[] jobsParts;
+
     private readonly string recordsClone;
 
     private readonly string developDir;
@@ -496,7 +498,8 @@ internal sealed partial class EstimateReader
         string root, string jobsFolder, string stateFile, string? recordsDir, string? developDir, GithubBacklogs github)
     {
         this.root = Path.TrimEndingDirectorySeparator(root);
-        this.jobsFolder = Path.Combine([this.root, .. jobsFolder.Split('/')]);
+        jobsParts = jobsFolder.Split('/');
+        this.jobsFolder = Path.Combine([this.root, .. jobsParts]);
         this.stateFile = stateFile;
         recordsClone = string.IsNullOrEmpty(recordsDir) ? this.root + "-factory-records" : recordsDir;
         this.developDir = WeekResolver.DevelopDir(this.root, developDir);
@@ -583,10 +586,11 @@ internal sealed partial class EstimateReader
         return [.. found.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => (pair.Key, pair.Value))];
     }
 
-    /// <summary>The root's jobs folder when it is a folder and no link, else <c>null</c>.</summary>
+    /// <summary>The root's jobs folder when it and every folder of its path below the root (<c>factory</c> for the
+    /// default <c>factory/jobs</c>) is a folder and no link, else <c>null</c>; the root itself may be a link.</summary>
     public string? RootJobs()
     {
-        return WeekResolver.IsUnlinked(jobsFolder, PathKind.Directory) ? jobsFolder : null;
+        return WeekResolver.IsUnlinkedBelow(root, jobsParts) ? jobsFolder : null;
     }
 
     /// job.py: records_jobs / records_config — the records clone's <c>&lt;folder&gt;/jobs</c> from a valid
@@ -632,9 +636,23 @@ internal sealed partial class EstimateReader
     /// job.py: job_history — the figures of every counting job, in folder-name order.
     public List<PastJob> History()
     {
+        return History(JobFolders());
+    }
+
+    /// <summary>The figures of the counting jobs of <paramref name="folders"/> (from <see cref="JobFolders"/>). A
+    /// job folder of the root's jobs folder is read only when <see cref="RootJobs"/> still passes right before its
+    /// state is read, so a factory or jobs folder swapped for a link since the listing is skipped; records clone
+    /// jobs are read as listed.</summary>
+    internal List<PastJob> History(IReadOnlyList<(string Id, string Folder)> folders)
+    {
         List<PastJob> history = [];
-        foreach ((string _, string folder) in JobFolders())
+        foreach ((string _, string folder) in folders)
         {
+            if (string.Equals(Path.GetDirectoryName(folder), jobsFolder, StringComparison.Ordinal) && RootJobs() is null)
+            {
+                continue;
+            }
+
             JsonObject? job = EstimateRules.StateObject(
                 SafeFileReader.ReadBytesAt(folder, stateFile, EstimateRules.StateFileMax));
             if (job is not null && EstimateRules.Past(job, JobCategory) is PastJob past)

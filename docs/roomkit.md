@@ -111,13 +111,15 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
   result or failure is cached, and a request that leaves does not stop the check for the others. The check's git
   calls go through the internal `IDoctorGit` (`ProcessDoctorGit`, the fixed `ProjectGit.Run` calls); a test may
   register its own in the service hook.
-- The `drop` action of `/api/backlog/change` (`BacklogEditor.Drop`) removes a `[?]` or `[ ]` line and its story
-  file in one commit (`backlog: drop #N`). It is refused as `409 waited_on` before anything is written when
+- The `drop` action of `/api/backlog/change` (`BacklogEditor.Drop`) removes a `[?]`, `[ ]` or `[h]` line and its
+  story file in one commit (`backlog: drop #N`). It is refused as `409 waited_on` before anything is written when
   `BacklogEditor.WaitedOn` finds another open line of the same backlog with `(after: #N)` (or
   `(after: <Project>#N)` naming this project, ignoring case); a `[x]` line's wait does not count. The refusal's
   `waiting` field lists the numbers of the waiting items (`BacklogEditor.WaitingItems`, in file order; empty when
   only unnumbered lines wait), and the `edit.js` notice names them (`Item #5 waits for this one`). In `edit.js`,
-  Drop shows on `[?]` and `[ ]` rows, each with its own confirm text.
+  Drop shows on `[?]`, `[ ]` and `[h]` rows, each with its own confirm text. It also shows next to Approve in the
+  story of a `[?]` item and next to Done in the story of a `[h]` item, with the same texts as the rows; Drop on a
+  `[h]` item removes the task without marking it as done.
 - `BacklogEntry.Severity` is a security item's level, `low`, `medium`, `high` or `critical` (`StorySeverity`, the
   levels and rule of job.py's `SEVERITIES`), else `null`. `/api/backlogs` rows and `/api/story` give it as
   `severity`. For a file backlog it comes from the story, read once per row for both category and severity: only
@@ -201,18 +203,18 @@ and `POST /api/backlog/change` is `405`), `edit.js`, `counts.js`, `search.js`, `
     the version before the first write; job.py's own check (exit 6 or 11, `409 changed`) guards that case.
   - Item writes (`GithubChange.Plan`; N is the number at the request's `line`, every argument from the watcher's
     backlog or the checked request, request text only after `--` or as `--opt=value`): `approve` on a `[?]` row runs
-    `backlog approve --project=P N`, `done` on a `[h]` row `backlog done --project=P N`, `drop` on a `[ ]` or `[?]`
-    row `backlog drop --project=P N` (any other mark, the stop line or no row `400 invalid`); a `drop` that another
-    item not `[x]` waits for (`#N` or `P#N` in its `After`, project ignoring case) is `409 waited_on` with `waiting`
-    in Project order. `title` runs `backlog title --project=P N -- <title>`. `story`, `note` and `category` need an
-    item not `[x]` with a story text in memory (else `400 invalid`) and the request's `storyVersion` equal to that
-    text's (else `409 changed`): `story` runs `backlog story --project=P --expect-story=<storyVersion> N` with the
-    markdown on stdin, `note` `backlog note --project=P N -- <note>`, `category` `category --project=P N <name>`
-    (the item's current category is `400 invalid`). `capture` runs `backlog capture --project=P --title=<title>
-    --text=<text> --note=<CaptureNote>`. `add` with a category runs `add --project=P [--top] -- <json>`
-    (`GithubChange.AddJson`: one object with `title`, `category`, `what`, `why` and `story` when given); without one
-    it is `409 refused` with a message to choose a category. None of them reads or writes the project's `backlog.md`
-    or `backlog/`.
+    `backlog approve --project=P N`, `done` on a `[h]` row `backlog done --project=P N`, `drop` on a `[ ]`, `[?]`
+    or `[h]` row `backlog drop --project=P N` (any other mark, the stop line or no row `400 invalid`); a `drop` that
+    another item not `[x]` waits for (`#N` or `P#N` in its `After`, project ignoring case) is `409 waited_on` with
+    `waiting` in Project order. `title` runs `backlog title --project=P N -- <title>`. `story`, `note` and
+    `category` need an item not `[x]` with a story text in memory (else `400 invalid`) and the request's
+    `storyVersion` equal to that text's (else `409 changed`): `story` runs `backlog story --project=P
+    --expect-story=<storyVersion> N` with the markdown on stdin, `note` `backlog note --project=P N -- <note>`,
+    `category` `category --project=P N <name>` (the item's current category is `400 invalid`). `capture` runs
+    `backlog capture --project=P --title=<title> --text=<text> --note=<CaptureNote>`. `add` with a category runs
+    `add --project=P [--top] -- <json>` (`GithubChange.AddJson`: one object with `title`, `category`, `what`, `why`
+    and `story` when given); without one it is `409 refused` with a message to choose a category. None of them reads
+    or writes the project's `backlog.md` or `backlog/`.
   - Write answers: exit 0 is `200` with `committed` and `pushed` true and the re-read's `version` (`""` with
     `warning: "github_failed"` when the re-read failed); exit 1 `409 refused`; exit 6 or 11 `409 changed`; any
     other exit or the `WriteTimeout` of 120 s `502 github_failed`. Each has a `message` (the cleaned last stderr
@@ -349,14 +351,16 @@ return answer.Response is null
 
 Safe reads: every file is checked with `lstat` and read through `SafeFileReader`, never through a link or from a
 FIFO: the plan (at most 1 MiB), each referenced `backlog.md` (at most 4 MiB; anything else there fails the week),
-`<root>/factory/projects.json` (at most 64 KiB) and each job state (at most 1 MiB; a linked one is skipped). Per
-release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`, then
-`rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without a
-tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice, unlike
-job.py: without a snapshot a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only in a
-records clone are not read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap file is
-never followed, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no project: its
-plan refs and release lines are `missing`.
+`<root>/factory/projects.json` (at most 64 KiB) and each job state (at most 1 MiB; a linked one is skipped, and none
+is read through a linked factory folder (`<root>/factory`) or a linked jobs folder (`<root>/factory/jobs`), or any
+linked folder of a configured jobs path below the root: such a task counts as having no job, and such a prerequisite
+as merged). Per release line git runs, with fixed arguments and no shell, `tag --list v* --sort=-version:refname`,
+then `rev-list --count --merges --first-parent refs/tags/<tag>..refs/heads/develop` (or `refs/heads/develop` without
+a tag), the tag used only after it matches `^v[0-9A-Za-z._+-]{0,100}$` (else the line is `missing`). By choice,
+unlike job.py: without a snapshot a `projects.json` row with `"backlog": "github"` counts as no backlog, jobs only
+in a records clone are not read, refs and prerequisites take ASCII digits only, a linked, non-regular or over-cap
+file is never followed, and a project folder or its `CLAUDE.md` that is a link (or Windows reparse point) is no
+project: its plan refs and release lines are `missing`.
 
 ## Estimates
 
@@ -386,10 +390,11 @@ unnumbered entries, every entry while the setting is off, and an item without an
 - The estimates are kept between requests and built again only when the stat (no link followed) of a job folder,
   a state file, `records.json`, a project folder's `CLAUDE.md`, `backlog.md` or `backlog/*.md`, or a GitHub
   backlog's state or stories changes.
-- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, a linked jobs folder, job
-  folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed, stamps take digits of
-  the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names sort by UTF-16
-  code unit, and a token sum must fit in 64 bits.
+- By choice, unlike job.py: a state file with a bare `NaN` or `Infinity` is unreadable, job records are never read
+  through a linked factory folder (`<root>/factory`), jobs folder or other folder of a configured jobs path below
+  the root, a linked job folder, state file, story, story folder, project folder or `CLAUDE.md` is never followed,
+  stamps take digits of the basic plane only, a GitHub item's category comes from the watcher's cleaned story, names
+  sort by UTF-16 code unit, and a token sum must fit in 64 bits.
 
 The test data in `tests/RoomKit.Tests/EstimateCases/` is job.py's own output (`EstimateParityTests`);
 `EstimateLiveTests` runs the factory's current `job.py estimate` on the same cases when a factory root is on the

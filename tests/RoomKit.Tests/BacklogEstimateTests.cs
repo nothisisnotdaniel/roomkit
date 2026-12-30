@@ -261,6 +261,135 @@ public sealed class BacklogEstimateTests : IDisposable
     }
 
     [Fact]
+    public void RealFactoryFolder_JobsAreRead()
+    {
+        EstimateCacheTests.WriteJob(Path.Combine(root.Path, "factory", "jobs"), "real", "2026-03-01T10:10:00Z");
+
+        EstimateReader reader = Reader();
+
+        Assert.NotNull(reader.RootJobs());
+        Assert.Single(reader.History());
+    }
+
+    [UnixFact]
+    public void LinkedFactoryFolder_IsNotRead()
+    {
+        using TempFactoryRoot outside = new();
+        EstimateCacheTests.WriteJob(Path.Combine(outside.Path, "factory", "jobs"), "real", "2026-03-01T10:10:00Z");
+        Directory.CreateSymbolicLink(Path.Combine(root.Path, "factory"), Path.Combine(outside.Path, "factory"));
+
+        EstimateReader reader = Reader();
+
+        Assert.Null(reader.RootJobs());
+        Assert.Empty(reader.History());
+        Assert.Empty(reader.JobFolders());
+    }
+
+    [UnixFact]
+    public void LinkedFactoryFolder_EstimatesStillComeBackWithoutTheJobs()
+    {
+        using TempFactoryRoot outside = new();
+        using TempFactoryRoot records = new();
+        string factory = Path.Combine(outside.Path, "factory");
+        EstimateCacheTests.WriteJob(Path.Combine(factory, "jobs"), "real", "2026-03-01T10:10:00Z");
+        File.WriteAllText(Path.Combine(factory, "backlog.md"), "- [ ] [#7](backlog/007-f.md) F\n");
+        WriteRecords(factory, records.Path, "r1");
+        Directory.CreateSymbolicLink(Path.Combine(root.Path, "factory"), factory);
+
+        EstimateReader reader = Reader(records.Path);
+        List<PastJob> history = reader.History();
+        List<EstimateRow> rows = reader.Estimates(history);
+
+        Assert.Empty(history);
+        Assert.Null(reader.RecordsJobs());
+        Assert.Contains(rows, row => row.Project == "factory" && row.Item == 7);
+        Assert.Equal([1L, 2L], rows.Where(row => row.Project == Project).Select(row => row.Item));
+        Assert.All(rows, row => Assert.Equal(BacklogEstimate.NoneGroup, row.Estimate.Group));
+        Assert.Equal(rows.Count, reader.Estimates([]).Count);
+    }
+
+    [UnixFact]
+    public void LinkedJobsFolder_RecordsCloneJobsStillCount()
+    {
+        using TempFactoryRoot outside = new();
+        using TempFactoryRoot records = new();
+        EstimateCacheTests.WriteJob(Path.Combine(outside.Path, "jobs"), "real", "2026-03-01T10:10:00Z");
+        string factory = Path.Combine(root.Path, "factory");
+        Directory.CreateDirectory(factory);
+        WriteRecords(factory, records.Path, "r1");
+        Directory.CreateSymbolicLink(Path.Combine(factory, "jobs"), Path.Combine(outside.Path, "jobs"));
+
+        EstimateReader reader = Reader(records.Path);
+
+        Assert.Null(reader.RootJobs());
+        (string id, string _) = Assert.Single(reader.JobFolders());
+        Assert.Equal("r1", id);
+        Assert.Single(reader.History());
+    }
+
+    [UnixFact]
+    public void FactoryFolderSwappedForALinkAfterTheListing_IsNotRead()
+    {
+        using TempFactoryRoot outside = new();
+        string factory = Path.Combine(root.Path, "factory");
+        EstimateCacheTests.WriteJob(Path.Combine(factory, "jobs"), "real", "2026-03-01T10:10:00Z");
+        EstimateReader reader = Reader();
+        List<(string Id, string Folder)> folders = reader.JobFolders();
+        Assert.Single(folders);
+
+        Directory.Move(factory, Path.Combine(outside.Path, "factory"));
+        Directory.CreateSymbolicLink(factory, Path.Combine(outside.Path, "factory"));
+
+        Assert.Empty(reader.History(folders));
+    }
+
+    [UnixFact]
+    public void JobsFolderSwappedForALinkAfterTheListing_RecordsCloneJobStillCounts()
+    {
+        using TempFactoryRoot outside = new();
+        using TempFactoryRoot records = new();
+        string factory = Path.Combine(root.Path, "factory");
+        string jobs = Path.Combine(factory, "jobs");
+        EstimateCacheTests.WriteJob(jobs, "real", "2026-03-01T10:10:00Z");
+        WriteRecords(factory, records.Path, "r1");
+        EstimateReader reader = Reader(records.Path);
+        List<(string Id, string Folder)> folders = reader.JobFolders();
+        Assert.Equal(2, folders.Count);
+
+        Directory.Move(jobs, Path.Combine(outside.Path, "jobs"));
+        Directory.CreateSymbolicLink(jobs, Path.Combine(outside.Path, "jobs"));
+
+        Assert.Single(reader.History(folders));
+    }
+
+    [UnixFact]
+    public void LinkedRoot_JobsAreRead()
+    {
+        using TempFactoryRoot links = new();
+        string linked = Path.Combine(links.Path, "root");
+        Directory.CreateSymbolicLink(linked, root.Path);
+        EstimateCacheTests.WriteJob(Path.Combine(root.Path, "factory", "jobs"), "real", "2026-03-01T10:10:00Z");
+
+        EstimateReader reader = new(linked, "factory/jobs", "state.json", null, null, GithubBacklogs.None);
+
+        Assert.NotNull(reader.RootJobs());
+        Assert.Single(reader.History());
+    }
+
+    [UnixFact]
+    public void LinkedFolderOfAConfiguredJobsPath_IsNotRead()
+    {
+        using TempFactoryRoot outside = new();
+        EstimateCacheTests.WriteJob(Path.Combine(outside.Path, "work", "jobs"), "real", "2026-03-01T10:10:00Z");
+        Directory.CreateSymbolicLink(Path.Combine(root.Path, "work"), Path.Combine(outside.Path, "work"));
+
+        EstimateReader reader = new(root.Path, "work/jobs", "state.json", null, null, GithubBacklogs.None);
+
+        Assert.Null(reader.RootJobs());
+        Assert.Empty(reader.History());
+    }
+
+    [Fact]
     public void OversizedAndNonRegularStateFiles_AreSkipped()
     {
         string jobs = Path.Combine(root.Path, "factory", "jobs");
@@ -291,9 +420,19 @@ public sealed class BacklogEstimateTests : IDisposable
         }
     }
 
-    private EstimateReader Reader()
+    private EstimateReader Reader(string? recordsDir = null)
     {
-        return new EstimateReader(root.Path, "factory/jobs", "state.json", null, null, GithubBacklogs.None);
+        return new EstimateReader(root.Path, "factory/jobs", "state.json", recordsDir, null, GithubBacklogs.None);
+    }
+
+    /// <summary>A valid <c>records.json</c> in <paramref name="factory"/> naming the folder <c>estimates</c>, and
+    /// one counted job <paramref name="id"/> in that folder's <c>jobs</c> of the records clone.</summary>
+    private static void WriteRecords(string factory, string clone, string id)
+    {
+        File.WriteAllText(
+            Path.Combine(factory, "records.json"),
+            "{\"remote\": \"git@example.invalid:team/records.git\", \"folder\": \"estimates\"}");
+        EstimateCacheTests.WriteJob(Path.Combine(clone, "estimates", "jobs"), id, "2026-03-01T10:30:00Z");
     }
 
     private async Task<JsonObject> Alpha(string stateFile)

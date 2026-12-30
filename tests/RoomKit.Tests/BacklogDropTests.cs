@@ -5,10 +5,10 @@ using System.Text.Json;
 
 namespace RoomKit.Tests;
 
-/// <summary>Dropping a <c>[?]</c> or <c>[ ]</c> line: <see cref="BacklogEditor.Drop"/> on in-memory text (AC-1, AC-2),
+/// <summary>Dropping a <c>[?]</c>, <c>[ ]</c> or <c>[h]</c> line: <see cref="BacklogEditor.Drop"/> on in-memory text,
 /// <see cref="BacklogEditor.WaitedOn"/>, <see cref="BacklogEditor.WaitingItems"/>, and
-/// <c>POST /api/backlog/change</c> with <c>action: "drop"</c> on a temp project repo on <c>develop</c> with no remote
-/// (AC-3 to AC-7). Each test has its own <see cref="TempFactoryRoot"/>, deleted on dispose; the clock is the
+/// <c>POST /api/backlog/change</c> with <c>action: "drop"</c> on a temp project repo on <c>develop</c> with no
+/// remote. Each test has its own <see cref="TempFactoryRoot"/>, deleted on dispose; the clock is the
 /// factory's <see cref="FakeTime"/>.</summary>
 public sealed class BacklogDropTests : IDisposable
 {
@@ -30,7 +30,8 @@ public sealed class BacklogDropTests : IDisposable
     [Theory]
     [InlineData("?", "#2")]
     [InlineData(" ", "#2")]
-    public void Drop_RemovesAnOpenOrProposedLine_AndKeepsEveryOtherLine(string mark, string subject)
+    [InlineData("h", "#2")]
+    public void Drop_RemovesAnOpenProposedOrUserLine_AndKeepsEveryOtherLine(string mark, string subject)
     {
         EditableText text = Parse("# Backlog\n\n- [x] [#1](backlog/001-a.md) A\n- [" + mark
             + "] [#2](backlog/002-b.md) B\n- [ ] [#3](backlog/003-c.md) C\n");
@@ -45,6 +46,7 @@ public sealed class BacklogDropTests : IDisposable
     [Theory]
     [InlineData("?")]
     [InlineData(" ")]
+    [InlineData("h")]
     public void Drop_UnnumberedLine_HasTheLineSubject(string mark)
     {
         EditableText text = Parse("# Backlog\n- [" + mark + "] Plain item\n");
@@ -76,13 +78,12 @@ public sealed class BacklogDropTests : IDisposable
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
-    [InlineData(6)]
     [InlineData(-1)]
-    [InlineData(8)]
-    public void Drop_RefusesDoneUserStopProseBlankAndOutOfRangeLines(int line)
+    [InlineData(7)]
+    public void Drop_RefusesDoneStopProseBlankAndOutOfRangeLines(int line)
     {
         EditableText text = Parse("# Backlog\n- [x] [#1](backlog/001-a.md) A\n- [X] [#2](backlog/002-b.md) B\n"
-            + "- [h] [#3](backlog/003-c.md) C\n" + BacklogParser.StopLineText + "\nSome prose\n\n- [ ] [#4](backlog/004-d.md) D\n");
+            + BacklogParser.StopLineText + "\nSome prose\n\n- [ ] [#4](backlog/004-d.md) D\n");
 
         Assert.Null(BacklogEditor.Drop(text, line));
     }
@@ -149,13 +150,17 @@ public sealed class BacklogDropTests : IDisposable
     [Theory]
     [InlineData(" ", 0)]
     [InlineData("?", 1)]
-    public async Task Drop_OpenOrProposedLine_CommitsLineAndStoryRemoval(string mark, int line)
+    [InlineData("h", 4)]
+    public async Task Drop_OpenProposedOrUserLine_CommitsLineAndStoryRemoval(string mark, int line)
     {
         string backlog = "- [ ] [#1](backlog/001-one.md) One\n- [?] [#2](backlog/002-two.md) Two\n"
-            + "- [x] [#3](backlog/003-three.md) Three (after: #1; #2)\n- [ ] [#4](backlog/004-four.md) Four (after: Other#1, Other#2)\n";
+            + "- [x] [#3](backlog/003-three.md) Three (after: #1; #2)\n- [ ] [#4](backlog/004-four.md) Four (after: Other#1, Other#2)\n"
+            + "- [h] [#5](backlog/005-five.md) Five\n";
         string folder = Setup(backlog);
         int number = line + 1;
-        string story = Path.Combine(folder, "backlog", number == 1 ? "001-one.md" : "002-two.md");
+        string story = Path.Combine(
+            folder, "backlog", number switch { 1 => "001-one.md", 2 => "002-two.md", _ => "005-five.md" });
+        Assert.True(File.Exists(story));
         Assert.StartsWith("- [" + mark + "] ", backlog.Split('\n')[line], StringComparison.Ordinal);
         int count = Count(folder);
 
@@ -177,11 +182,10 @@ public sealed class BacklogDropTests : IDisposable
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
-    [InlineData(4)]
-    public async Task Drop_DoneUserOrStopLine_IsInvalidAndChangesNothing(int line)
+    public async Task Drop_DoneOrStopLine_IsInvalidAndChangesNothing(int line)
     {
         string backlog = "- [ ] [#1](backlog/001-one.md) One\n- [?] [#2](backlog/002-two.md) Two\n"
-            + "- [x] [#3](backlog/003-three.md) Three\n- [h] [#4](backlog/004-four.md) Four\n" + BacklogParser.StopLineText + "\n";
+            + "- [x] [#3](backlog/003-three.md) Three\n" + BacklogParser.StopLineText + "\n";
         string folder = Setup(backlog);
 
         await AssertRefused(folder, line, HttpStatusCode.BadRequest, BacklogChangeEndpoint.Invalid);
@@ -193,6 +197,7 @@ public sealed class BacklogDropTests : IDisposable
     [InlineData(" ", "- [h] [#5](backlog/005-five.md) Five (after: #1)")]
     [InlineData("?", "- [ ] [#5](backlog/005-five.md) Five (after: #2, #1)")]
     [InlineData(" ", "- [ ] [#5](backlog/005-five.md) Five (after: Alpha#1)")]
+    [InlineData("h", "- [ ] [#5](backlog/005-five.md) Five (after: #1)")]
     public async Task Drop_WaitedOnItem_IsRefusedAndChangesNothing(string mark, string waiting)
     {
         string backlog = "- [" + mark + "] [#1](backlog/001-one.md) One\n- [ ] [#2](backlog/002-two.md) Two\n" + waiting + "\n";
@@ -202,13 +207,14 @@ public sealed class BacklogDropTests : IDisposable
     }
 
     [Theory]
-    [InlineData("- [ ] [#5](backlog/005-five.md) Five (after: #1)", new[] { 5 })]
-    [InlineData("- [ ] [#4](backlog/004-four.md) Four (after: Alpha#1)\n- [h] [#5](backlog/005-five.md) Five (after: #2, #1)",
+    [InlineData(" ", "- [ ] [#5](backlog/005-five.md) Five (after: #1)", new[] { 5 })]
+    [InlineData("h", "- [ ] [#5](backlog/005-five.md) Five (after: #1)", new[] { 5 })]
+    [InlineData(" ", "- [ ] [#4](backlog/004-four.md) Four (after: Alpha#1)\n- [h] [#5](backlog/005-five.md) Five (after: #2, #1)",
         new[] { 4, 5 })]
-    [InlineData("- [ ] Plain (after: #1)", new int[0])]
-    public async Task Drop_WaitedOnItem_NamesTheWaitingItems(string waiting, int[] expected)
+    [InlineData(" ", "- [ ] Plain (after: #1)", new int[0])]
+    public async Task Drop_WaitedOnItem_NamesTheWaitingItems(string mark, string waiting, int[] expected)
     {
-        string backlog = "- [ ] [#1](backlog/001-one.md) One\n- [ ] [#2](backlog/002-two.md) Two\n" + waiting + "\n";
+        string backlog = "- [" + mark + "] [#1](backlog/001-one.md) One\n- [ ] [#2](backlog/002-two.md) Two\n" + waiting + "\n";
         string folder = Setup(backlog);
 
         JsonElement answer = await AssertRefused(folder, 0, HttpStatusCode.Conflict, BacklogChangeEndpoint.WaitedOn);

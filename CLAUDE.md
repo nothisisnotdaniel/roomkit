@@ -41,8 +41,10 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
     `BadgeScriptTests` runs `Shared/BadgeHarness.js` the same way: it loads the real `sw.js` and `push.js` with a
     fake Badging API to check the push `badge` field and `setRoomKitBadge`. `EditRowScriptTests` runs
     `Shared/EditRowHarness.js` the same way: it loads the real `edit.js` to check `editRow`'s buttons, confirm
-    texts, requests and edit notice. `TokenScriptTests` runs `Shared/TokenHarness.js` the same way: it loads the
-    real `token.js` with a localStorage stub and a faked `fetch` to check the in-memory token fallback.
+    texts, requests and edit notice. `StoryDropScriptTests` runs `Shared/StoryDropHarness.js` the same way: it loads
+    the real `edit.js` with a stub story bar to check Approve, Done and Drop of an opened story. `TokenScriptTests`
+    runs `Shared/TokenHarness.js` the same way: it loads the real `token.js` with a localStorage stub and a faked
+    `fetch` to check the in-memory token fallback.
     `HostRefusedScriptTests` runs `Shared/HostRefusedHarness.js` the same way: it loads the real `token.js` with a
     stub document, localStorage and a scripted fetch to check `authFetch` on a `421 bad_host`. `SearchScriptTests`
     runs `Shared/SearchHarness.js` the same way: it loads the real `search.js` with a stub document and a scripted
@@ -80,6 +82,8 @@ Every factory agent reads this file before working on RoomKit. Keep it short and
 - Don't check a path, tag or file and then use it by name later: open it once and check the open handle, or re-check right before use.
 - Notices a user reads in the web view name no tools, commands or file syntax (job.py, (after:)); say what happened and what to do next.
 - Bound every wait on a process or host-supplied code with a timeout, including reading its output after it exits.
+- A test that scans source text for names or forms must fail closed: anything it cannot parse fails the check rather than being skipped.
 
 ## Docs
 - `docs/decisions/README.md`: the index of the decision records (`docs/decisions/NNN-<slug>.md`) that `/factory grill` writes; read the records whose item or topic your job touches.
+- `docs/security-checklist.md`: the security points every spec and build of this project is checked against.

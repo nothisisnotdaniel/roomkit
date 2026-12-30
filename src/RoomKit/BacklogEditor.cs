@@ -140,11 +140,11 @@ public static partial class BacklogEditor
         return new BacklogEdit(text.With(lines), Subject(text, line));
     }
 
-    /// <summary>Removes a <c>[?]</c> or <c>[ ]</c> line; the caller removes its story file and checks
+    /// <summary>Removes a <c>[?]</c>, <c>[ ]</c> or <c>[h]</c> line; the caller removes its story file and checks
     /// <see cref="WaitedOn"/> first.</summary>
     public static BacklogEdit? Drop(EditableText text, int line)
     {
-        if (!IsMark(text, line, '?') && !IsMark(text, line, ' '))
+        if (!IsMark(text, line, '?') && !IsMark(text, line, ' ') && !IsMark(text, line, 'h'))
         {
             return null;
         }
